@@ -1,0 +1,27 @@
+{
+  "id": "/employee/GAYUNG_SARI",
+  "name": "Dapur Gayung Sari",
+  "short_name": "Dapur GS",
+  "description": "Dapur Gayung Sari - Rawon TM POS",
+  "lang": "id",
+  "start_url": "/employee/GAYUNG_SARI",
+  "scope": "/employee/GAYUNG_SARI",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#fafaf9",
+  "theme_color": "#9a3412",
+  "icons": [
+    {
+      "src": "/icons/employee-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/employee-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

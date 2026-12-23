@@ -1,95 +1,138 @@
-import React from "react";
-import { AlertCircle } from "lucide-react";
+import React, { useState } from "react";
+import { Lock, User, Eye, EyeOff } from "lucide-react";
+import InstallAppBanner from "./InstallAppBanner";
 
 interface LoginScreenProps {
   title: string;
   subtitle: string;
+  installAppName?: string;
   icon: React.ReactNode;
-  buttonText: string;
-  loadingText: string;
-  credentialHint?: { username: string; password: string };
-  // Auth state
-  username: string;
-  setUsername: (v: string) => void;
-  password: string;
-  setPassword: (v: string) => void;
+  accentClass?: string;
   isLoggingIn: boolean;
-  loginError: string | null;
-  handleLogin: (e: React.FormEvent) => void;
+  error: string | null;
+  onLogin: (username: string, password: string) => Promise<unknown>;
+  wrongRoleMessage?: string | null;
+  onLogoutWrongRole?: () => void;
 }
 
 export default function LoginScreen({
   title,
   subtitle,
+  installAppName,
   icon,
-  buttonText,
-  loadingText,
-  credentialHint,
-  username,
-  setUsername,
-  password,
-  setPassword,
+  accentClass = "bg-orange-600",
   isLoggingIn,
-  loginError,
-  handleLogin,
+  error,
+  onLogin,
+  wrongRoleMessage,
+  onLogoutWrongRole,
 }: LoginScreenProps) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPass, setShowPass] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await onLogin(username, password);
+    } catch {
+      // handled by hook
+    }
+  };
+
   return (
-    <div className="mx-auto max-w-md bg-stone-900 text-white min-h-screen flex flex-col justify-center px-6 py-12 font-sans border-x border-stone-800">
-      <div className="text-center mb-8">
-        <div className="mx-auto w-16 h-16 bg-orange-600 rounded-none flex items-center justify-center mb-4 border-2 border-stone-900 shadow-[4px_4px_0px_0px_rgba(255,255,255,0.9)]">
-          {icon}
-        </div>
-        <h2 className="text-2xl font-black tracking-tight text-white uppercase font-sans">{title}</h2>
-        <p className="text-[10px] text-orange-500 mt-1 uppercase tracking-widest font-mono">{subtitle}</p>
-      </div>
-
-      <div className="bg-stone-950 rounded-none p-6 shadow-2xl border-2 border-orange-600">
-        <h3 className="font-bold text-sm text-white mb-4 flex items-center gap-2 uppercase tracking-wider">
-          <span>Autentikasi Staf Diperlukan</span>
-        </h3>
-
-        <form onSubmit={handleLogin} className="space-y-4 text-sm">
-          <div>
-            <label className="block text-[10px] font-bold text-stone-300 uppercase tracking-wider mb-1">Username</label>
-            <input
-              type="text"
-              required
-              placeholder="Masukkan username"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              className="w-full bg-stone-900 border border-stone-800 rounded-none px-4 py-3 text-white focus:outline-none focus:border-orange-500 text-xs placeholder-stone-600 font-mono"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[10px] font-bold text-stone-300 uppercase tracking-wider mb-1">Kata Sandi</label>
-            <input
-              type="password"
-              required
-              placeholder="Masukkan kata sandi"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full bg-stone-900 border border-stone-800 rounded-none px-4 py-3 text-white focus:outline-none focus:border-orange-500 text-xs placeholder-stone-600 font-mono"
-            />
-          </div>
-
-          {loginError && (
-            <div className="p-3 bg-red-950/40 border border-red-500/30 rounded-none text-red-200 text-xs flex items-start gap-1.5 leading-snug font-mono">
-              <AlertCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
-              <span>{loginError}</span>
+    <div className="min-h-screen bg-stone-100 flex flex-col items-center justify-center p-4">
+      <div className="w-full max-w-sm space-y-3">
+        <div className="bg-white rounded-2xl shadow-xl border border-stone-200 overflow-hidden">
+          <div className="bg-stone-900 px-6 py-7 text-center text-white">
+            <div className={`w-16 h-16 ${accentClass} rounded-2xl flex items-center justify-center mx-auto mb-3 shadow-lg`}>
+              {icon}
             </div>
-          )}
+            <h1 className="text-xl font-black tracking-tight">{title}</h1>
+            <p className="text-xs text-stone-400 mt-1">{subtitle}</p>
+          </div>
 
-          <button
-            type="submit"
-            disabled={isLoggingIn}
-            className="w-full bg-orange-600 hover:bg-orange-500 disabled:bg-stone-800 disabled:text-stone-600 text-white font-bold py-3 rounded-none uppercase tracking-wider text-xs shadow-md active:scale-95 transition-all mt-6"
-          >
-            {isLoggingIn ? loadingText : buttonText}
-          </button>
-        </form>
+          <div className="p-6">
+            {wrongRoleMessage ? (
+              <div className="text-center space-y-4">
+                <div className="p-3 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl text-sm font-medium">
+                  {wrongRoleMessage}
+                </div>
+                {onLogoutWrongRole && (
+                  <button
+                    onClick={onLogoutWrongRole}
+                    className="w-full py-3 bg-stone-900 text-white rounded-xl font-bold text-sm active:scale-[0.98] transition"
+                  >
+                    Keluar & Ganti Akun
+                  </button>
+                )}
+              </div>
+            ) : (
+              <form onSubmit={handleSubmit} className="space-y-4">
+                {error && (
+                  <div className="p-3 bg-red-50 border border-red-200 text-red-700 rounded-xl text-xs font-semibold">
+                    {error}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-bold text-stone-600 uppercase tracking-wider mb-1.5">
+                    Username
+                  </label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      autoComplete="username"
+                      autoCapitalize="none"
+                      placeholder="Masukkan username"
+                      required
+                      className="w-full pl-10 pr-4 py-3 rounded-xl border border-stone-300 bg-stone-50 focus:bg-white focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 outline-none text-sm font-medium"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-stone-600 uppercase tracking-wider mb-1.5">
+                    Password
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-stone-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type={showPass ? "text" : "password"}
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      autoComplete="current-password"
+                      placeholder="Masukkan password"
+                      required
+                      className="w-full pl-10 pr-11 py-3 rounded-xl border border-stone-300 bg-stone-50 focus:bg-white focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 outline-none text-sm font-medium"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPass((v) => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 p-1"
+                    >
+                      {showPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isLoggingIn}
+                  className="w-full py-3.5 bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white rounded-xl font-bold text-sm shadow-md active:scale-[0.98] transition"
+                >
+                  {isLoggingIn ? "Memeriksa akun..." : "Masuk"}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+
+        <InstallAppBanner appName={installAppName || title} />
       </div>
-
     </div>
   );
 }

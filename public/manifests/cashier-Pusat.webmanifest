@@ -1,0 +1,27 @@
+{
+  "id": "/cashier/Pusat",
+  "name": "Kasir Pusat",
+  "short_name": "Kasir Pusat",
+  "description": "Kasir Pusat - Rawon TM POS",
+  "lang": "id",
+  "start_url": "/cashier/Pusat",
+  "scope": "/cashier/Pusat",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#fafaf9",
+  "theme_color": "#065f46",
+  "icons": [
+    {
+      "src": "/icons/cashier-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/cashier-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

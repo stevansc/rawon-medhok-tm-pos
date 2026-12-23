@@ -1,0 +1,27 @@
+{
+  "id": "/cashier/GAYUNG_SARI",
+  "name": "Kasir Gayung Sari",
+  "short_name": "Kasir GS",
+  "description": "Kasir Gayung Sari - Rawon TM POS",
+  "lang": "id",
+  "start_url": "/cashier/GAYUNG_SARI",
+  "scope": "/cashier/GAYUNG_SARI",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#fafaf9",
+  "theme_color": "#065f46",
+  "icons": [
+    {
+      "src": "/icons/cashier-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/cashier-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

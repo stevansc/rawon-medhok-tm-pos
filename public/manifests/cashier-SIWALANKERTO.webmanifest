@@ -1,0 +1,27 @@
+{
+  "id": "/cashier/SIWALANKERTO",
+  "name": "Kasir Siwalankerto",
+  "short_name": "Kasir SKP",
+  "description": "Kasir Siwalankerto - Rawon TM POS",
+  "lang": "id",
+  "start_url": "/cashier/SIWALANKERTO",
+  "scope": "/cashier/SIWALANKERTO",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#fafaf9",
+  "theme_color": "#065f46",
+  "icons": [
+    {
+      "src": "/icons/cashier-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/cashier-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
