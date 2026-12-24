@@ -72,7 +72,7 @@ export interface MenuItem {
 
 export type OrderType = "dine-in" | "takeaway" | "GoFood" | "GrabFood" | "ShopeeFood";
 export type ServiceMode = "counter" | "table";
-export type PaymentMethod = "Tunai" | "QRIS" | "Transfer Bank";
+export type PaymentMethod = "Tunai" | "QRIS" | "Transfer Bank" | "GoFood" | "GrabFood" | "ShopeeFood";
 export type OrderStatus = "cooking" | "on_table" | "completed" | "discounted" | "merged" | "cancelled";
 
 export interface OrderItem {
@@ -172,6 +172,7 @@ export interface CashShift {
   total_cash_sales: number;
   total_qris_sales: number;
   total_transfer_sales: number;
+  total_online_sales?: number;
   total_refunds: number;
   notes: string | null;
   status: "open" | "closed";

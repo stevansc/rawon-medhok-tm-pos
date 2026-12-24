@@ -36,6 +36,7 @@ function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 async function verifyPasslibPbkdf2Sha256(plainPassword: string, storedHash: string): Promise<boolean> {
+  if (!storedHash || storedHash === "__MIGRATED__") return false;
   const parts = storedHash.split("$");
   if (parts.length !== 5 || parts[1] !== "pbkdf2-sha256") return false;
   const rounds = parseInt(parts[2], 10);
@@ -65,12 +66,23 @@ Deno.serve(async (req: Request) => {
     const body = await req.json().catch(() => ({}));
     const action = String(body.action || "");
 
-    // 1. One-time legacy password migration (also saves visible_password for admin reference)
+    // 1. One-time legacy password migration — NEVER runs for already-migrated users!
     if (action === "migrate_login") {
       const username = String(body.username || "").trim();
       const password = String(body.password || "");
       if (!username || !password) {
         return jsonResponse({ error: "Username dan password wajib diisi" }, 400);
+      }
+
+      // CRITICAL: If already in staff_profiles, do NOT fall back to legacy hash!
+      const { data: alreadyMigrated } = await adminClient
+        .from("staff_profiles")
+        .select("id")
+        .ilike("username", username)
+        .maybeSingle();
+
+      if (alreadyMigrated) {
+        return jsonResponse({ error: "Username atau password salah" }, 401);
       }
 
       const { data: legacyUser, error: legacyErr } = await adminClient
@@ -79,7 +91,7 @@ Deno.serve(async (req: Request) => {
         .ilike("username", username)
         .maybeSingle();
 
-      if (legacyErr || !legacyUser) {
+      if (legacyErr || !legacyUser || legacyUser.password_hash === "__MIGRATED__") {
         return jsonResponse({ error: "Username atau password salah" }, 401);
       }
 
@@ -130,6 +142,9 @@ Deno.serve(async (req: Request) => {
         visible_password: password,
       });
 
+      // Neutralize legacy hash immediately after migration
+      await adminClient.from("users").update({ password_hash: "__MIGRATED__" }).eq("id", legacyUser.id);
+
       return jsonResponse({ ok: true, email, username: legacyUser.username });
     }
 
@@ -142,7 +157,7 @@ Deno.serve(async (req: Request) => {
     if (userErr || !userData.user) return jsonResponse({ error: "Sesi tidak valid atau sudah berakhir" }, 401);
     if (userData.user.app_metadata?.role !== "admin") return jsonResponse({ error: "Akses khusus Admin" }, 403);
 
-    // 2. List all staff including visible_password (admin only)
+    // 2. List all staff including visible_password
     if (action === "list_users") {
       const [{ data: profiles }, { data: legacyUsers }] = await Promise.all([
         adminClient
@@ -230,7 +245,7 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // 4. Update staff password & save visible_password
+    // 4. Update staff/admin password cleanly & neutralize any legacy hash
     if (action === "update_password") {
       const userId = String(body.user_id || "");
       const newPassword = String(body.new_password || "");
@@ -269,13 +284,25 @@ Deno.serve(async (req: Request) => {
           is_active: true,
           visible_password: newPassword,
         });
+        await adminClient.from("users").update({ password_hash: "__MIGRATED__" }).eq("id", legacyUser.id);
         return jsonResponse({ ok: true });
       }
 
       const { error: updErr } = await adminClient.auth.admin.updateUserById(userId, { password: newPassword });
       if (updErr) return jsonResponse({ error: updErr.message }, 400);
-      await adminClient.from("staff_profiles").update({ visible_password: newPassword }).eq("id", userId);
-      return jsonResponse({ ok: true });
+
+      const { data: prof } = await adminClient
+        .from("staff_profiles")
+        .update({ visible_password: newPassword })
+        .eq("id", userId)
+        .select("username")
+        .maybeSingle();
+
+      if (prof?.username) {
+        await adminClient.from("users").update({ password_hash: "__MIGRATED__" }).ilike("username", prof.username);
+      }
+
+      return jsonResponse({ ok: true, is_self: userId === userData.user.id });
     }
 
     // 5. Delete staff user

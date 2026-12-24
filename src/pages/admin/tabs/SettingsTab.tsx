@@ -20,6 +20,12 @@ export default function SettingsTab({ branches, onBranchesChanged }: SettingsTab
   // Branch editor
   const [branchDraft, setBranchDraft] = useState<Partial<Branch> | null>(null);
 
+  // Reset password modal (replaces window.prompt which gets blocked on mobile/PWA)
+  const [resetTarget, setResetTarget] = useState<ManagedStaffUser | null>(null);
+  const [resetPwInput, setResetPwInput] = useState("");
+  const [showResetPw, setShowResetPw] = useState(false);
+  const [resettingPw, setResettingPw] = useState(false);
+
   // Staff modal
   const [showAddUser, setShowAddUser] = useState(false);
   const [newUsername, setNewUsername] = useState("");
@@ -97,19 +103,39 @@ export default function SettingsTab({ branches, onBranchesChanged }: SettingsTab
     }
   };
 
-  const handleResetPassword = async (u: ManagedStaffUser) => {
-    const pw = prompt(`Masukkan password baru untuk "${u.username}" (minimal 6 karakter):`);
-    if (!pw) return;
+  const openResetPasswordModal = (u: ManagedStaffUser) => {
+    setResetTarget(u);
+    setResetPwInput("");
+    setShowResetPw(false);
+  };
+
+  const handleConfirmResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+    if (resetPwInput.length < 6) {
+      showToast("Password baru minimal 6 karakter", "warning");
+      return;
+    }
+    setResettingPw(true);
     try {
-      await invokeStaffAuth({
+      const res = await invokeStaffAuth<{ ok: boolean; is_self?: boolean }>({
         action: "update_password",
-        user_id: u.id,
-        new_password: pw,
+        user_id: resetTarget.id,
+        new_password: resetPwInput,
       });
-      showToast(`Password "${u.username}" diperbarui!`, "success");
+      // If admin changed their own password, immediately re-authenticate session with new password
+      if (res.is_self) {
+        const email = `${resetTarget.username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, "_")}@pos.rawontm.local`;
+        await supabase.auth.signInWithPassword({ email, password: resetPwInput });
+      }
+      showToast(`Password "${resetTarget.username}" berhasil diubah!`, "success");
+      setResetTarget(null);
+      setResetPwInput("");
       loadUsers();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Gagal mengganti password", "error");
+    } finally {
+      setResettingPw(false);
     }
   };
 
@@ -277,7 +303,7 @@ export default function SettingsTab({ branches, onBranchesChanged }: SettingsTab
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
                       <button
-                        onClick={() => handleResetPassword(u)}
+                        onClick={() => openResetPasswordModal(u)}
                         className="px-2.5 py-2 bg-stone-100 hover:bg-stone-200 rounded-lg text-stone-700 text-xs font-bold flex items-center gap-1"
                         title="Ganti password"
                       >
@@ -429,6 +455,59 @@ export default function SettingsTab({ branches, onBranchesChanged }: SettingsTab
               Simpan Cabang
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Reset Password Modal */}
+      {resetTarget && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center">
+          <form
+            onSubmit={handleConfirmResetPassword}
+            className="bg-white w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl p-5 space-y-4 pb-safe"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-black text-base">Ganti Password: {resetTarget.username}</h3>
+              <button type="button" onClick={() => setResetTarget(null)} className="p-1 rounded-lg hover:bg-stone-100">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-stone-500 uppercase mb-1">
+                Password Baru (minimal 6 karakter)
+              </label>
+              <div className="relative">
+                <input
+                  type={showResetPw ? "text" : "password"}
+                  value={resetPwInput}
+                  onChange={(e) => setResetPwInput(e.target.value)}
+                  placeholder="Ketik password baru..."
+                  minLength={6}
+                  required
+                  autoFocus
+                  className="w-full rounded-xl border border-stone-300 pl-3.5 pr-10 py-2.5 text-sm font-bold outline-none focus:border-orange-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowResetPw((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700 p-1"
+                >
+                  {showResetPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              {resetPwInput.length > 0 && resetPwInput.length < 6 && (
+                <p className="text-[11px] text-red-600 font-semibold mt-1">
+                  Kurang {6 - resetPwInput.length} karakter lagi
+                </p>
+              )}
+            </div>
+            <button
+              type="submit"
+              disabled={resettingPw || resetPwInput.length < 6}
+              className="w-full py-3 bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white rounded-xl font-bold text-sm"
+            >
+              {resettingPw ? "Menyimpan..." : "Simpan Password Baru"}
+            </button>
+          </form>
         </div>
       )}
 

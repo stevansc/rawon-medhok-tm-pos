@@ -755,6 +755,7 @@ export function buildShiftSummaryBytes(shift: CashShift): Uint8Array {
     enc(linePair("SALES TUNAI", rp(shift.total_cash_sales))),
     enc(linePair("SALES QRIS", rp(shift.total_qris_sales))),
     enc(linePair("SALES TRANSFER", rp(shift.total_transfer_sales))),
+    enc(linePair("SALES ONLINE", rp(shift.total_online_sales || 0))),
     enc(linePair("TOTAL REFUND", rp(shift.total_refunds))),
     sep("-"),
     cmdBold(true),

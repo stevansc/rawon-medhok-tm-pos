@@ -99,6 +99,9 @@ export function getPaymentLabel(method: string | null | undefined): string {
   if (m === "cash" || m === "tunai") return "Tunai";
   if (m === "qris") return "QRIS";
   if (m === "debit" || m === "transfer bank" || m === "transfer") return "Transfer Bank";
+  if (m === "gofood") return "GoFood";
+  if (m === "grabfood") return "GrabFood";
+  if (m === "shopeefood") return "ShopeeFood";
   return method || "Belum Bayar";
 }
 

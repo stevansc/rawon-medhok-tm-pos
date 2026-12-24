@@ -333,7 +333,7 @@ export default function TransactionsTab({
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-stone-100 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-2 border-t border-stone-100 text-xs">
                   <div>
                     <span className="text-stone-400 block">Modal Awal</span>
                     <span className="font-bold">{formatRupiah(s.opening_cash)}</span>
@@ -347,6 +347,10 @@ export default function TransactionsTab({
                     <span className="font-bold">
                       {formatRupiah(Number(s.total_qris_sales || 0) + Number(s.total_transfer_sales || 0))}
                     </span>
+                  </div>
+                  <div>
+                    <span className="text-stone-400 block">Online Delivery</span>
+                    <span className="font-bold text-orange-700">{formatRupiah(s.total_online_sales || 0)}</span>
                   </div>
                   <div>
                     <span className="text-stone-400 block">Kas Fisik / Est.</span>

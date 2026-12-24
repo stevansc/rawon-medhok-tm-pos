@@ -226,12 +226,13 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
   // Live shift estimate from paid orders
   const liveShiftTotals = useMemo(() => {
     if (!activeShift) {
-      return { cashSales: 0, qrisSales: 0, transferSales: 0, refunds: 0, expectedCash: 0, count: 0 };
+      return { cashSales: 0, qrisSales: 0, transferSales: 0, onlineSales: 0, refunds: 0, expectedCash: 0, count: 0 };
     }
     const shiftStart = new Date(activeShift.opened_at).getTime();
     let cashSales = 0;
     let qrisSales = 0;
     let transferSales = 0;
+    let onlineSales = 0;
     let refunds = 0;
     let cashRefunds = 0;
     let count = 0;
@@ -250,6 +251,8 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
         cashRefunds += Number(o.refund_amount || 0);
       } else if (pm === "qris") {
         qrisSales += netPaid;
+      } else if (pm === "gofood" || pm === "grabfood" || pm === "shopeefood") {
+        onlineSales += netPaid;
       } else {
         transferSales += netPaid;
       }
@@ -260,6 +263,7 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
       cashSales,
       qrisSales,
       transferSales,
+      onlineSales,
       refunds,
       expectedCash: Number(activeShift.opening_cash || 0) + cashSales - cashRefunds,
       count,
@@ -332,7 +336,11 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
 
   const openCheckoutModal = (order: Order) => {
     setCheckoutOrder(order);
-    setPaymentMethod("Tunai");
+    const ot = (order.order_type || "").toLowerCase();
+    if (ot === "gofood") setPaymentMethod("GoFood");
+    else if (ot === "grabfood") setPaymentMethod("GrabFood");
+    else if (ot === "shopeefood") setPaymentMethod("ShopeeFood");
+    else setPaymentMethod("Tunai");
     setCashInput(String(Math.round(getOrderFinalTotal(order))));
     setDiscountEnabled(false);
     setDiscountType("rp");
@@ -556,6 +564,7 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
         total_cash_sales: number;
         total_qris_sales: number;
         total_transfer_sales: number;
+        total_online_sales: number;
         total_refunds: number;
         expected_cash: number;
         actual_cash: number;
@@ -1045,6 +1054,10 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
                       <span className="font-bold">{formatRupiah(liveShiftTotals.transferSales)}</span>
                     </div>
                     <div>
+                      <span className="text-stone-400 block">Online Delivery</span>
+                      <span className="font-bold text-orange-300">{formatRupiah(liveShiftTotals.onlineSales)}</span>
+                    </div>
+                    <div>
                       <span className="text-stone-400 block">Total Refund</span>
                       <span className="font-bold text-red-400">-{formatRupiah(liveShiftTotals.refunds)}</span>
                     </div>
@@ -1384,34 +1397,63 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
               </div>
 
               {/* Payment Method */}
-              <div>
-                <p className="text-xs font-bold text-stone-500 uppercase tracking-wider mb-2">
-                  Metode Pembayaran
-                </p>
-                <div className="grid grid-cols-3 gap-2">
-                  {([
-                    { id: "Tunai", icon: Banknote },
-                    { id: "QRIS", icon: QrCode },
-                    { id: "Transfer Bank", icon: CreditCard },
-                  ] as const).map((m) => {
-                    const Icon = m.icon;
-                    const active = paymentMethod === m.id;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setPaymentMethod(m.id)}
-                        className={`p-3 rounded-xl border-2 flex flex-col items-center gap-1 text-xs font-bold transition ${
-                          active
-                            ? "border-emerald-600 bg-emerald-50 text-emerald-800"
-                            : "border-stone-200 text-stone-600"
-                        }`}
-                      >
-                        <Icon className="w-5 h-5" />
-                        {m.id === "Transfer Bank" ? "Transfer" : m.id}
-                      </button>
-                    );
-                  })}
+              <div className="space-y-3">
+                <div>
+                  <p className="text-xs font-bold text-stone-500 uppercase tracking-wider mb-2">
+                    Pembayaran di Kasir
+                  </p>
+                  <div className="grid grid-cols-3 gap-2">
+                    {([
+                      { id: "Tunai", icon: Banknote },
+                      { id: "QRIS", icon: QrCode },
+                      { id: "Transfer Bank", icon: CreditCard },
+                    ] as const).map((m) => {
+                      const Icon = m.icon;
+                      const active = paymentMethod === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setPaymentMethod(m.id)}
+                          className={`p-3 rounded-xl border-2 flex flex-col items-center gap-1 text-xs font-bold transition ${
+                            active
+                              ? "border-emerald-600 bg-emerald-50 text-emerald-800"
+                              : "border-stone-200 text-stone-600"
+                          }`}
+                        >
+                          <Icon className="w-5 h-5" />
+                          {m.id === "Transfer Bank" ? "Transfer" : m.id}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <p className="text-xs font-bold text-stone-500 uppercase tracking-wider mb-2">
+                    Online Delivery (Platform)
+                  </p>
+                  <div className="grid grid-cols-3 gap-2">
+                    {([
+                      { id: "GoFood", activeCls: "border-emerald-600 bg-emerald-50 text-emerald-800" },
+                      { id: "GrabFood", activeCls: "border-green-600 bg-green-50 text-green-800" },
+                      { id: "ShopeeFood", activeCls: "border-orange-600 bg-orange-50 text-orange-800" },
+                    ] as const).map((m) => {
+                      const active = paymentMethod === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setPaymentMethod(m.id)}
+                          className={`py-2.5 px-2 rounded-xl border-2 text-xs font-black transition ${
+                            active ? m.activeCls : "border-stone-200 text-stone-600"
+                          }`}
+                        >
+                          {m.id}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 
