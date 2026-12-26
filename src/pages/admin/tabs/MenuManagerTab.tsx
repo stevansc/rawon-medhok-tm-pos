@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
-import { Search, Plus, Edit3, Trash2, X, Utensils, ArrowUp, ArrowDown } from "lucide-react";
+import { Search, Plus, Edit3, Trash2, X, Utensils, ArrowUp, ArrowDown, Check } from "lucide-react";
 import { supabase } from "../../../lib/supabase";
 import { getAdminCache, setAdminCache } from "../../../lib/adminCache";
 import { Branch, Ingredient, MenuItem, RecipeIngredientRow, FALLBACK_IMAGE_URL } from "../../../types/pos";
@@ -24,6 +24,7 @@ interface MenuDraft {
   price_shopee: string;
   image_url: string;
   is_available: boolean;
+  is_bestseller: boolean;
   addons: string[];
   ingredients: RecipeIngredientRow[];
 }
@@ -100,11 +101,17 @@ export default function MenuManagerTab({ branches, branchFilter }: MenuManagerTa
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return items.filter((m) => {
-      if (catFilter !== "all" && m.category !== catFilter) return false;
+      if (catFilter === "bestseller" && !m.is_bestseller) return false;
+      if (catFilter !== "all" && catFilter !== "bestseller" && m.category !== catFilter) return false;
       if (q && !m.name.toLowerCase().includes(q)) return false;
       return true;
     });
   }, [items, search, catFilter]);
+
+  const bestsellerCount = useMemo(
+    () => items.filter((m) => Boolean(m.is_bestseller)).length,
+    [items]
+  );
 
   const handleToggleAvailable = async (item: MenuItem) => {
     const next = !item.is_available;
@@ -115,6 +122,21 @@ export default function MenuManagerTab({ branches, branchFilter }: MenuManagerTa
       loadData();
     } else {
       showToast(`${item.name} ditandai ${next ? "Tersedia" : "Habis"}`, "success");
+    }
+  };
+
+  const handleToggleBestseller = async (item: MenuItem) => {
+    const next = !item.is_bestseller;
+    setItems((prev) => prev.map((m) => (m.id === item.id ? { ...m, is_bestseller: next } : m)));
+    const { error } = await supabase.from("menu_items").update({ is_bestseller: next }).eq("id", item.id);
+    if (error) {
+      showToast(error.message, "error");
+      loadData();
+    } else {
+      showToast(
+        next ? `${item.name} ditandai Terlaris` : `${item.name} dihapus dari Terlaris`,
+        "success"
+      );
     }
   };
 
@@ -144,6 +166,7 @@ export default function MenuManagerTab({ branches, branchFilter }: MenuManagerTa
         price_shopee: item.price_shopee != null ? String(item.price_shopee) : "",
         image_url: item.image_url || "",
         is_available: item.is_available,
+        is_bestseller: Boolean(item.is_bestseller),
         addons: Array.isArray(item.addons) ? [...item.addons] : [],
         ingredients: Array.isArray(item.ingredients) ? item.ingredients.map((r) => ({ ...r })) : [],
       });
@@ -160,6 +183,7 @@ export default function MenuManagerTab({ branches, branchFilter }: MenuManagerTa
         price_shopee: "",
         image_url: "",
         is_available: true,
+        is_bestseller: false,
         addons: [],
         ingredients: [],
       });
@@ -206,6 +230,7 @@ export default function MenuManagerTab({ branches, branchFilter }: MenuManagerTa
         price_shopee: draft.price_shopee.trim() ? parseFloat(draft.price_shopee) : null,
         image_url: draft.image_url.trim() || null,
         is_available: draft.is_available,
+        is_bestseller: draft.is_bestseller,
         addons: draft.addons,
       };
 
@@ -306,6 +331,16 @@ export default function MenuManagerTab({ branches, branchFilter }: MenuManagerTa
         >
           Semua ({items.length})
         </button>
+        <button
+          onClick={() => setCatFilter("bestseller")}
+          className={`px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap border ${
+            catFilter === "bestseller"
+              ? "bg-emerald-600 text-white border-emerald-600"
+              : "bg-white text-emerald-700 border-emerald-200"
+          }`}
+        >
+          Terlaris ({bestsellerCount})
+        </button>
         {displayCategories.map((cat) => (
           <button
             key={cat}
@@ -338,29 +373,51 @@ export default function MenuManagerTab({ branches, branchFilter }: MenuManagerTa
                 key={item.id}
                 className="bg-white rounded-2xl border border-stone-200 p-3 shadow-xs flex gap-3"
               >
-                <img
-                  src={item.image_url || FALLBACK_IMAGE_URL}
-                  alt={item.name}
-                  loading="lazy"
-                  onError={(e) => {
-                    (e.currentTarget as HTMLImageElement).src = FALLBACK_IMAGE_URL;
-                  }}
-                  className="w-16 h-16 rounded-xl object-cover bg-stone-100 shrink-0"
-                />
+                <div className="relative w-16 h-16 shrink-0">
+                  <img
+                    src={item.image_url || FALLBACK_IMAGE_URL}
+                    alt={item.name}
+                    loading="lazy"
+                    onError={(e) => {
+                      (e.currentTarget as HTMLImageElement).src = FALLBACK_IMAGE_URL;
+                    }}
+                    className="w-16 h-16 rounded-xl object-cover bg-stone-100"
+                  />
+                  {item.is_bestseller && (
+                    <span className="absolute top-1 left-1 px-1.5 py-0.5 bg-white/95 text-emerald-700 border border-emerald-200 text-[8px] font-extrabold rounded leading-none shadow-xs">
+                      Terlaris
+                    </span>
+                  )}
+                </div>
                 <div className="flex-1 min-w-0 flex flex-col justify-between">
                   <div>
                     <div className="flex items-start justify-between gap-2">
                       <h4 className="font-bold text-sm text-stone-900 truncate">{item.name}</h4>
-                      <button
-                        onClick={() => handleToggleAvailable(item)}
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 border transition ${
-                          item.is_available
-                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                            : "bg-red-50 text-red-700 border-red-200"
-                        }`}
-                      >
-                        {item.is_available ? "Tersedia" : "Habis"}
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleBestseller(item)}
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-black border flex items-center gap-0.5 transition ${
+                            item.is_bestseller
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-300"
+                              : "bg-white text-stone-400 border-stone-200 hover:border-emerald-300 hover:text-emerald-700"
+                          }`}
+                          title="Tandai menu Terlaris di Customer App"
+                        >
+                          {item.is_bestseller && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                          Terlaris
+                        </button>
+                        <button
+                          onClick={() => handleToggleAvailable(item)}
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-black border transition ${
+                            item.is_available
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              : "bg-red-50 text-red-700 border-red-200"
+                          }`}
+                        >
+                          {item.is_available ? "Tersedia" : "Habis"}
+                        </button>
+                      </div>
                     </div>
                     <p className="text-[11px] text-stone-500">
                       {item.category} • {formatBranchName(item.branch_name)}
@@ -685,15 +742,26 @@ export default function MenuManagerTab({ branches, branchFilter }: MenuManagerTa
             </div>
 
             <div className="p-4 border-t border-stone-200 bg-stone-50 flex items-center gap-3 pb-safe">
-              <label className="flex items-center gap-2 text-xs font-bold text-stone-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={draft.is_available}
-                  onChange={(e) => setDraft({ ...draft, is_available: e.target.checked })}
-                  className="w-4 h-4 accent-emerald-600"
-                />
-                Tersedia
-              </label>
+              <div className="flex items-center gap-3 shrink-0">
+                <label className="flex items-center gap-1.5 text-xs font-bold text-stone-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draft.is_available}
+                    onChange={(e) => setDraft({ ...draft, is_available: e.target.checked })}
+                    className="w-4 h-4 accent-emerald-600"
+                  />
+                  Tersedia
+                </label>
+                <label className="flex items-center gap-1.5 text-xs font-bold text-emerald-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draft.is_bestseller}
+                    onChange={(e) => setDraft({ ...draft, is_bestseller: e.target.checked })}
+                    className="w-4 h-4 accent-emerald-600"
+                  />
+                  Terlaris
+                </label>
+              </div>
               <button
                 disabled={saving}
                 onClick={handleSave}

@@ -400,6 +400,11 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
             }}
             className="w-full h-full object-cover"
           />
+          {item.is_bestseller && !outOfStock && (
+            <span className="absolute top-1.5 left-1.5 px-2 py-0.5 bg-white/95 text-emerald-700 border border-emerald-200 text-[10px] font-extrabold rounded-md shadow-xs leading-tight">
+              Terlaris
+            </span>
+          )}
           {outOfStock && (
             <div className="absolute inset-0 bg-black/55 flex items-center justify-center">
               <span className="px-2.5 py-1 bg-red-600 text-white text-[10px] font-black rounded-lg uppercase">

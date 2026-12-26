@@ -1,5 +1,5 @@
-import React, { useState, useMemo } from "react";
-import { Search, ShoppingBag, Plus, Minus, Trash2, X, CheckCircle2, Info } from "lucide-react";
+import React, { useState, useEffect, useMemo } from "react";
+import { Search, ShoppingBag, Plus, Minus, Trash2, X, CheckCircle2, Info, Grid3X3 } from "lucide-react";
 import { CartEntry, MenuItem, Order, OrderType, ServiceMode, FALLBACK_IMAGE_URL } from "../types/pos";
 import {
   buildSpecialNotes,
@@ -52,7 +52,7 @@ export default function OrderEntryPanel({
       ? String(targetOrder.table_number)
       : initialTable
       ? String(initialTable)
-      : "1"
+      : ""
   );
   const [customerName, setCustomerName] = useState(targetOrder?.customer_name || "");
   const [orderNotes, setOrderNotes] = useState("");
@@ -61,6 +61,19 @@ export default function OrderEntryPanel({
   const [cart, setCart] = useState<CartEntry[]>([]);
   const [cartOpen, setCartOpen] = useState(false);
   const [popupItem, setPopupItem] = useState<MenuItem | null>(null);
+  const [showTablePicker, setShowTablePicker] = useState(false);
+  const [pendingSubmitPay, setPendingSubmitPay] = useState<boolean | null>(null);
+  const [customTableInput, setCustomTableInput] = useState("");
+
+  useEffect(() => {
+    if (targetOrder?.table_number) {
+      setTableNumber(String(targetOrder.table_number));
+    } else if (initialTable && initialTable > 0) {
+      setTableNumber(String(initialTable));
+    } else {
+      setTableNumber("");
+    }
+  }, [targetOrder?.id, targetOrder?.table_number, initialTable]);
 
   const effectiveOrderType: OrderType = targetOrder
     ? (targetOrder.order_type as OrderType)
@@ -153,9 +166,22 @@ export default function OrderEntryPanel({
     );
   };
 
-  const handleSubmit = async (payImmediately: boolean) => {
+  const activeTableNumbers = useMemo(() => {
+    const set = new Set<number>();
+    openOrders.forEach((o) => {
+      if (
+        o.order_type.toLowerCase() === "dine-in" &&
+        o.table_number > 0 &&
+        ["cooking", "on_table"].includes(o.status)
+      ) {
+        set.add(o.table_number);
+      }
+    });
+    return set;
+  }, [openOrders]);
+
+  const submitOrderWithTable = async (tNum: number, payImmediately: boolean) => {
     if (cart.length === 0) return;
-    const tNum = effectiveOrderType === "dine-in" ? Math.max(0, parseInt(tableNumber, 10) || 0) : 0;
     await onSubmit({
       orderType: effectiveOrderType,
       serviceMode: payImmediately ? "counter" : serviceMode,
@@ -172,8 +198,38 @@ export default function OrderEntryPanel({
     });
     setCart([]);
     setOrderNotes("");
-    if (!targetOrder) setCustomerName("");
+    if (!targetOrder) {
+      setCustomerName("");
+      setTableNumber("");
+    }
     setCartOpen(false);
+  };
+
+  const handleSubmit = async (payImmediately: boolean) => {
+    if (cart.length === 0) return;
+    if (!targetOrder && effectiveOrderType === "dine-in") {
+      const parsed = parseInt(tableNumber, 10);
+      if (!tableNumber.trim() || Number.isNaN(parsed) || parsed <= 0) {
+        setPendingSubmitPay(payImmediately);
+        setCustomTableInput("");
+        setShowTablePicker(true);
+        return;
+      }
+      await submitOrderWithTable(parsed, payImmediately);
+      return;
+    }
+    const tNum = targetOrder?.table_number ?? 0;
+    await submitOrderWithTable(tNum, payImmediately);
+  };
+
+  const handlePickTable = async (num: number) => {
+    setTableNumber(String(num));
+    const pending = pendingSubmitPay;
+    setPendingSubmitPay(null);
+    setShowTablePicker(false);
+    if (pending !== null) {
+      await submitOrderWithTable(num, pending);
+    }
   };
 
   return (
@@ -219,15 +275,36 @@ export default function OrderEntryPanel({
 
         <div className="flex items-center gap-2">
           {!targetOrder && effectiveOrderType === "dine-in" && (
-            <div className="w-24 shrink-0">
-              <label className="text-[10px] font-bold text-stone-500 uppercase">No. Meja</label>
-              <input
-                type="number"
-                min={0}
-                value={tableNumber}
-                onChange={(e) => setTableNumber(e.target.value)}
-                className="w-full rounded-lg border border-stone-300 px-2.5 py-1.5 text-sm font-black text-center outline-none focus:border-orange-500"
-              />
+            <div className="shrink-0">
+              <label className="text-[10px] font-bold text-stone-500 uppercase block">
+                No. Meja <span className="text-red-500">*</span>
+              </label>
+              <div className="flex items-center gap-1">
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="Pilih"
+                  value={tableNumber}
+                  onChange={(e) => setTableNumber(e.target.value)}
+                  className={`w-20 rounded-lg border px-2 py-1.5 text-sm font-black text-center outline-none focus:border-orange-500 ${
+                    !tableNumber.trim()
+                      ? "border-amber-400 bg-amber-50/70 placeholder:text-amber-700"
+                      : "border-stone-300 bg-white"
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingSubmitPay(null);
+                    setCustomTableInput("");
+                    setShowTablePicker(true);
+                  }}
+                  className="p-2 rounded-lg border border-stone-300 bg-stone-100 hover:bg-stone-200 text-stone-700 transition"
+                  title="Pilih nomor meja (1-20)"
+                >
+                  <Grid3X3 className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           )}
           {!targetOrder && (
@@ -546,6 +623,88 @@ export default function OrderEntryPanel({
         onClose={() => setPopupItem(null)}
         onConfirm={handleAddItem}
       />
+
+      {/* Required 1-Tap Table Picker Modal (1-20) */}
+      {showTablePicker && (
+        <div className="fixed inset-0 z-[60] bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl shadow-2xl p-5 space-y-4 pb-safe">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-black text-base text-stone-900">Pilih Nomor Meja</h3>
+                <p className="text-xs text-stone-500 mt-0.5">
+                  {pendingSubmitPay !== null
+                    ? "Nomor meja wajib diisi untuk pesanan Makan di Tempat."
+                    : "Ketuk nomor meja untuk pesanan ini."}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowTablePicker(false);
+                  setPendingSubmitPay(null);
+                }}
+                className="p-1.5 rounded-lg hover:bg-stone-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-4 gap-2">
+              {Array.from({ length: 20 }, (_, i) => i + 1).map((num) => {
+                const isActiveBill = activeTableNumbers.has(num);
+                const isSelected = tableNumber === String(num);
+                return (
+                  <button
+                    key={num}
+                    type="button"
+                    onClick={() => handlePickTable(num)}
+                    className={`relative py-3 rounded-xl border-2 font-black text-sm transition active:scale-95 ${
+                      isSelected
+                        ? "bg-orange-600 text-white border-orange-600"
+                        : isActiveBill
+                        ? "bg-emerald-50 text-emerald-900 border-emerald-400 hover:bg-emerald-100"
+                        : "bg-stone-50 text-stone-900 border-stone-200 hover:border-orange-400 hover:bg-orange-50"
+                    }`}
+                  >
+                    {num}
+                    {isActiveBill && (
+                      <span
+                        className={`block text-[9px] font-bold leading-none mt-0.5 ${
+                          isSelected ? "text-orange-100" : "text-emerald-700"
+                        }`}
+                      >
+                        Aktif
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-2 pt-2 border-t border-stone-200">
+              <input
+                type="number"
+                min={1}
+                value={customTableInput}
+                onChange={(e) => setCustomTableInput(e.target.value)}
+                placeholder="Meja lain (mis. 21)"
+                className="flex-1 rounded-xl border border-stone-300 px-3 py-2 text-sm font-bold outline-none focus:border-orange-500"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const n = parseInt(customTableInput, 10);
+                  if (!Number.isNaN(n) && n > 0) handlePickTable(n);
+                }}
+                disabled={!customTableInput || parseInt(customTableInput, 10) <= 0}
+                className="px-4 py-2 bg-stone-900 hover:bg-stone-800 disabled:opacity-40 text-white rounded-xl text-xs font-bold"
+              >
+                Gunakan
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
