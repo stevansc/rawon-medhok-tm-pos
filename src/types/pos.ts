@@ -38,6 +38,7 @@ export interface Ingredient {
   branch_name: string;
   sort_order?: number;
   min_stock_threshold: number;
+  default_unit_cost?: number;
   updated_at?: string;
 }
 
@@ -153,9 +154,46 @@ export interface StockAdjustment {
   after_qty: number;
   reason: string;
   note: string | null;
+  unit_cost?: number | null;
+  total_cost?: number;
   actor_username: string;
   created_at: string;
   ingredients?: { name: string; unit: string } | null;
+}
+
+export type ExpenseCategory =
+  | "bahan_baku"
+  | "kemasan"
+  | "gaji"
+  | "utilitas"
+  | "peralatan"
+  | "operasional"
+  | "lainnya";
+
+export interface ExpensePreset {
+  id: number;
+  name: string;
+  category: Exclude<ExpenseCategory, "bahan_baku">;
+  default_amount: number;
+  sort_order: number;
+  is_active: boolean;
+  created_at?: string;
+}
+
+export interface ExpenseRecord {
+  id: number;
+  branch_name: string;
+  expense_date: string;
+  category: ExpenseCategory;
+  item_name: string;
+  quantity: number | null;
+  unit: string | null;
+  unit_cost: number | null;
+  amount: number;
+  note: string | null;
+  stock_adjustment_id: number | null;
+  actor_username: string;
+  created_at: string;
 }
 
 export interface CashShift {
@@ -205,6 +243,14 @@ export interface AdminAnalytics {
     total_cogs: number;
     gross_profit: number;
     margin_pct: number;
+    operating_expenses: number;
+    raw_material_spend: number;
+    total_expenses: number;
+    operating_expense_count: number;
+    raw_material_count: number;
+    net_profit: number;
+    net_margin_pct: number;
+    cash_flow_net: number;
     order_count: number;
     avg_order_value: number;
     void_count: number;
@@ -215,6 +261,15 @@ export interface AdminAnalytics {
     orders: number;
     revenue: number;
     profit: number;
+    operating_expenses?: number;
+    raw_material_spend?: number;
+    net_profit?: number;
+    cash_flow?: number;
+  }>;
+  expenses_by_category?: Array<{
+    category: ExpenseCategory;
+    count: number;
+    total: number;
   }>;
   by_channel: Array<{
     channel: string;

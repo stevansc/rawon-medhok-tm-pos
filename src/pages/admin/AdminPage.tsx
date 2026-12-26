@@ -8,6 +8,7 @@ import {
   Settings,
   LogOut,
   RefreshCw,
+  Wallet,
 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { getAdminCache, setAdminCache } from "../../lib/adminCache";
@@ -18,11 +19,12 @@ import LoginScreen from "../../components/LoginScreen";
 import { useToast } from "../../components/ToastProvider";
 import AnalyticsTab from "./tabs/AnalyticsTab";
 import TransactionsTab from "./tabs/TransactionsTab";
+import ExpensesTab from "./tabs/ExpensesTab";
 import MenuManagerTab from "./tabs/MenuManagerTab";
 import InventoryTab from "./tabs/InventoryTab";
 import SettingsTab from "./tabs/SettingsTab";
 
-type AdminTab = "analytics" | "transactions" | "menu" | "inventory" | "settings";
+type AdminTab = "analytics" | "transactions" | "expenses" | "menu" | "inventory" | "settings";
 
 const EMPTY_ANALYTICS: AdminAnalytics = {
   summary: {
@@ -33,12 +35,21 @@ const EMPTY_ANALYTICS: AdminAnalytics = {
     total_cogs: 0,
     gross_profit: 0,
     margin_pct: 0,
+    operating_expenses: 0,
+    raw_material_spend: 0,
+    total_expenses: 0,
+    operating_expense_count: 0,
+    raw_material_count: 0,
+    net_profit: 0,
+    net_margin_pct: 0,
+    cash_flow_net: 0,
     order_count: 0,
     avg_order_value: 0,
     void_count: 0,
     refund_count: 0,
   },
   daily_trend: [],
+  expenses_by_category: [],
   by_channel: [],
   by_payment: [],
   by_hour: [],
@@ -61,7 +72,7 @@ export default function AdminPage() {
   const [startDate, setStartDate] = useState(() => getTodayWIBIsoDate(0));
   const [endDate, setEndDate] = useState(() => getTodayWIBIsoDate(0));
 
-  const cacheKey = `analytics:${branchFilter}:${startDate}:${endDate}`;
+  const cacheKey = `analytics_v2:${branchFilter}:${startDate}:${endDate}`;
   const [analytics, setAnalytics] = useState<AdminAnalytics>(
     () => getAdminCache<AdminAnalytics>(cacheKey) || EMPTY_ANALYTICS
   );
@@ -85,7 +96,7 @@ export default function AdminPage() {
 
   const loadAnalytics = useCallback(async (force = false) => {
     if (!auth.isAuthenticated) return;
-    const key = `analytics:${branchFilter}:${startDate}:${endDate}`;
+    const key = `analytics_v2:${branchFilter}:${startDate}:${endDate}`;
     const cached = getAdminCache<AdminAnalytics>(key);
     if (cached && !force) {
       setAnalytics(cached);
@@ -116,16 +127,18 @@ export default function AdminPage() {
   const prefetchAdminTabs = useCallback(async () => {
     if (!auth.isAuthenticated) return;
     try {
-      const [menuRes, catRes, ingRes] = await Promise.all([
+      const [menuRes, catRes, ingRes, presetRes] = await Promise.all([
         supabase.rpc("get_branch_menu_staff", { p_branch_name: branchFilter === "all" ? "" : branchFilter }),
         supabase.from("menu_categories").select("name").order("name", { ascending: true }),
         branchFilter === "all"
           ? supabase.from("ingredients").select("*").order("branch_name").order("name")
           : supabase.from("ingredients").select("*").eq("branch_name", branchFilter).order("name"),
+        supabase.from("expense_presets").select("*").order("sort_order", { ascending: true }).order("name", { ascending: true }),
       ]);
       if (menuRes.data) setAdminCache(`menu:${branchFilter}`, menuRes.data);
       if (catRes.data) setAdminCache("categories", catRes.data.map((c) => c.name as string).filter((c) => c !== "Deleted"));
       if (ingRes.data) setAdminCache(`ingredients:${branchFilter}`, ingRes.data);
+      if (presetRes.data) setAdminCache("expense_presets", presetRes.data);
     } catch {
       // silent prefetch
     }
@@ -236,6 +249,7 @@ export default function AdminPage() {
           {[
             { id: "analytics", label: "Analisis", icon: BarChart3 },
             { id: "transactions", label: "Transaksi & Audit", icon: Receipt },
+            { id: "expenses", label: "Biaya", icon: Wallet },
             { id: "menu", label: "Menu", icon: Utensils },
             { id: "inventory", label: "Stok Bahan", icon: Package, badge: lowCount },
             { id: "settings", label: "Pengaturan", icon: Settings },
@@ -264,8 +278,8 @@ export default function AdminPage() {
       </header>
 
       <main className="max-w-7xl w-full mx-auto px-3 sm:px-4 py-4 space-y-4 pb-10">
-        {/* Date Filter Bar for Analytics & Transactions */}
-        {(tab === "analytics" || tab === "transactions") && (
+        {/* Date Filter Bar for Analytics, Transactions & Expenses */}
+        {(tab === "analytics" || tab === "transactions" || tab === "expenses") && (
           <div className="bg-white rounded-2xl border border-stone-200 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-xs">
             <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
               {[
@@ -310,13 +324,29 @@ export default function AdminPage() {
           </div>
         )}
 
-        {tab === "analytics" && <AnalyticsTab analytics={analytics} isLoading={isLoading && !hasData} />}
+        {tab === "analytics" && (
+          <AnalyticsTab
+            analytics={analytics}
+            isLoading={isLoading && !hasData}
+            onOpenExpenses={() => setTab("expenses")}
+          />
+        )}
         {tab === "transactions" && (
           <TransactionsTab
             branchFilter={branchFilter}
             startDate={startDate}
             endDate={endDate}
             recentEvents={analytics.recent_events}
+            onRefreshAnalytics={() => loadAnalytics(true)}
+          />
+        )}
+        {tab === "expenses" && (
+          <ExpensesTab
+            branches={branches}
+            branchFilter={branchFilter}
+            startDate={startDate}
+            endDate={endDate}
+            actorUsername={auth.user?.username || "admin"}
             onRefreshAnalytics={() => loadAnalytics(true)}
           />
         )}
