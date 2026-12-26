@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Search,
   ShoppingBag,
@@ -9,6 +9,9 @@ import {
   CheckCircle2,
   UtensilsCrossed,
   MapPin,
+  RefreshCw,
+  Clock,
+  Pencil,
 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { Branch, CartEntry, MenuItem, FALLBACK_IMAGE_URL } from "../../types/pos";
@@ -31,13 +34,45 @@ interface PlacedOrderResult {
   appended: boolean;
   total_amount: number;
   tax_amount: number;
+  savedAt?: number;
+}
+
+const ORDER_EXPIRY_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+function getStatusMeta(status: string) {
+  if (status === "completed" || status === "discounted") {
+    return {
+      label: "Selesai / Lunas",
+      badgeClass: "bg-emerald-100 text-emerald-700",
+      pillClass: "bg-emerald-50 border-emerald-200 text-emerald-800",
+    };
+  }
+  if (status === "cancelled") {
+    return {
+      label: "Dibatalkan",
+      badgeClass: "bg-red-100 text-red-700",
+      pillClass: "bg-red-50 border-red-200 text-red-800",
+    };
+  }
+  if (status === "on_table") {
+    return {
+      label: "Sudah Diantar ke Meja",
+      badgeClass: "bg-sky-100 text-sky-700",
+      pillClass: "bg-sky-50 border-sky-200 text-sky-800",
+    };
+  }
+  return {
+    label: "Sedang Dimasak",
+    badgeClass: "bg-amber-100 text-amber-800",
+    pillClass: "bg-amber-50 border-amber-200 text-amber-900",
+  };
 }
 
 export default function CustomerPage({ branchParam, tableParam }: CustomerPageProps) {
   const { showToast } = useToast();
   const [branches, setBranches] = useState<Branch[]>([]);
   const [selectedBranch, setSelectedBranch] = useState(branchParam || "");
-  const [tableNumber, setTableNumber] = useState(tableParam || "1");
+  const tableNumber = tableParam && /^\d+$/.test(tableParam) ? tableParam : "1";
   const [orderType, setOrderType] = useState<"dine-in" | "takeaway">("dine-in");
   const [customerName, setCustomerName] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
@@ -51,27 +86,72 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
   const [cart, setCart] = useState<CartEntry[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [popupItem, setPopupItem] = useState<MenuItem | null>(null);
+  const [editingCartEntry, setEditingCartEntry] = useState<CartEntry | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
   const [placedOrder, setPlacedOrder] = useState<PlacedOrderResult | null>(null);
+  const [activeOrder, setActiveOrder] = useState<PlacedOrderResult | null>(null);
   const [liveStatus, setLiveStatus] = useState<string>("cooking");
 
-  // Live ESB-Order status tracker (polls every 10s while customer is on confirmation screen)
+  const storageKey = selectedBranch
+    ? `rawon_tm_order:${selectedBranch}:${orderType === "dine-in" ? tableNumber : "takeaway"}`
+    : null;
+
+  // Load saved active order for this branch & table (if < 6h old)
   useEffect(() => {
-    if (!placedOrder) return;
-    setLiveStatus("cooking");
+    if (!storageKey) return;
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (!raw) {
+        setActiveOrder(null);
+        return;
+      }
+      const parsed = JSON.parse(raw) as PlacedOrderResult;
+      if (
+        !parsed?.order_id ||
+        !parsed.savedAt ||
+        Date.now() - parsed.savedAt > ORDER_EXPIRY_MS
+      ) {
+        localStorage.removeItem(storageKey);
+        setActiveOrder(null);
+        return;
+      }
+      setActiveOrder(parsed);
+    } catch {
+      setActiveOrder(null);
+    }
+  }, [storageKey]);
+
+  // Live ESB-Order status tracker (polls every 10s while customer has an active or displayed order)
+  const trackedOrderId = placedOrder?.order_id ?? activeOrder?.order_id ?? null;
+  useEffect(() => {
+    if (!trackedOrderId) return;
     const poll = () => {
       supabase
-        .rpc("get_customer_order_status", { p_order_id: placedOrder.order_id })
+        .rpc("get_customer_order_status", { p_order_id: trackedOrderId })
         .then(({ data }) => {
           const st = (data as { status?: string } | null)?.status;
-          if (st) setLiveStatus(st);
+          if (!st) return;
+          setLiveStatus(st);
+          if (
+            storageKey &&
+            (st === "completed" || st === "discounted" || st === "cancelled")
+          ) {
+            try {
+              localStorage.removeItem(storageKey);
+            } catch {
+              // ignore storage error
+            }
+            if (!placedOrder) setActiveOrder(null);
+          }
         });
     };
+    poll();
     const id = setInterval(poll, 10000);
     return () => clearInterval(id);
-  }, [placedOrder]);
+  }, [trackedOrderId, storageKey, placedOrder]);
 
-  // Load branches once
+  // Load branches once and normalize branchParam case-insensitively
   useEffect(() => {
     supabase
       .from("branches")
@@ -85,36 +165,41 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
         }
         const list = (data || []) as Branch[];
         setBranches(list);
-        if (!branchParam && list.length > 0) {
-          const preferred = list.find((b) => b.name === "GAYUNG_SARI") || list[0];
+        if (branchParam) {
+          const matched = list.find(
+            (b) => b.name.toLowerCase() === branchParam.trim().toLowerCase()
+          );
+          if (matched) setSelectedBranch(matched.name);
+        } else if (list.length > 0) {
+          const preferred =
+            list.find((b) => b.name === "GAYUNG_SARI") ||
+            list.find((b) => b.name.toLowerCase() !== "pusat") ||
+            list[0];
           setSelectedBranch(preferred.name);
         }
       });
   }, [branchParam]);
 
   // Single fast RPC fetch per branch; all search/category filters run locally at 0ms
-  useEffect(() => {
-    if (!selectedBranch) return;
-    let active = true;
+  const fetchMenu = useCallback(async (branch: string) => {
+    if (!branch) return;
     setIsLoading(true);
     setErrorMsg(null);
+    const { data, error } = await supabase.rpc("get_public_menu", {
+      p_branch_name: branch,
+    });
+    if (error) {
+      setErrorMsg("Menu gagal dimuat. Periksa koneksi internet Anda.");
+    } else {
+      setMenuItems((data || []) as MenuItem[]);
+    }
+    setIsLoading(false);
+  }, []);
 
-    supabase
-      .rpc("get_public_menu", { p_branch_name: selectedBranch })
-      .then(({ data, error }) => {
-        if (!active) return;
-        if (error) {
-          setErrorMsg("Menu gagal dimuat. Silakan muat ulang halaman.");
-        } else {
-          setMenuItems((data || []) as MenuItem[]);
-        }
-        setIsLoading(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [selectedBranch]);
+  useEffect(() => {
+    if (!selectedBranch) return;
+    fetchMenu(selectedBranch);
+  }, [selectedBranch, fetchMenu]);
 
   const activeBranchObj = useMemo(
     () => branches.find((b) => b.name === selectedBranch),
@@ -133,23 +218,50 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
   );
 
   const categories = useMemo(() => {
+    const order = ["Makanan", "Makanan Pelengkap", "Minuman"];
     const set = new Set<string>();
     publicMenuItems.forEach((m) => {
       if (m.category && m.category.toLowerCase() !== "master") set.add(m.category);
     });
-    return ["all", ...Array.from(set)];
+    const sorted = Array.from(set).sort((a, b) => {
+      const ia = order.indexOf(a);
+      const ib = order.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
+    return ["all", ...sorted];
   }, [publicMenuItems]);
 
   const filteredMenu = useMemo(() => {
     const q = search.trim().toLowerCase();
     return publicMenuItems.filter((m) => {
       if (categoryFilter !== "all" && m.category !== categoryFilter) return false;
-      if (q && !m.name.toLowerCase().includes(q) && !(m.description || "").toLowerCase().includes(q)) {
+      if (
+        q &&
+        !m.name.toLowerCase().includes(q) &&
+        !(m.description || "").toLowerCase().includes(q)
+      ) {
         return false;
       }
       return true;
     });
   }, [publicMenuItems, categoryFilter, search]);
+
+  const groupedSections = useMemo(() => {
+    if (categoryFilter !== "all" || search.trim()) return null;
+    const map = new Map<string, MenuItem[]>();
+    filteredMenu.forEach((item) => {
+      const cat = item.category || "Lainnya";
+      if (!map.has(cat)) map.set(cat, []);
+      map.get(cat)!.push(item);
+    });
+    const order = categories.filter((c) => c !== "all");
+    return order
+      .filter((c) => map.has(c))
+      .map((c) => ({ category: c, items: map.get(c)! }));
+  }, [categoryFilter, search, filteredMenu, categories]);
 
   const cartCount = useMemo(() => cart.reduce((s, c) => s + c.quantity, 0), [cart]);
   const cartSubtotal = useMemo(
@@ -191,6 +303,22 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
     showToast(`${item.name} masuk keranjang`, "success");
   };
 
+  const handleUpdateCartEntry = (
+    entryId: string,
+    quantity: number,
+    selectedAddons: string[],
+    notes: string
+  ) => {
+    setCart((prev) =>
+      prev.map((c) =>
+        c.id === entryId
+          ? { ...c, quantity, selectedAddons, notes: notes.trim() }
+          : c
+      )
+    );
+    showToast("Pesanan diperbarui", "success");
+  };
+
   const updateQty = (id: string, delta: number) => {
     setCart((prev) =>
       prev
@@ -201,10 +329,6 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
 
   const handlePlaceOrder = async () => {
     if (cart.length === 0) return;
-    if (orderType === "dine-in" && (!tableNumber || Number(tableNumber) <= 0)) {
-      showToast("Masukkan nomor meja yang benar", "warning");
-      return;
-    }
 
     setIsSubmitting(true);
     try {
@@ -224,7 +348,20 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
       });
 
       if (error) throw error;
-      setPlacedOrder(data as PlacedOrderResult);
+      const result: PlacedOrderResult = {
+        ...(data as PlacedOrderResult),
+        savedAt: Date.now(),
+      };
+      setPlacedOrder(result);
+      setActiveOrder(result);
+      setLiveStatus("cooking");
+      if (storageKey) {
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(result));
+        } catch {
+          // ignore storage error
+        }
+      }
       setCart([]);
       setIsCartOpen(false);
     } catch (err) {
@@ -234,7 +371,86 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
     }
   };
 
+  const renderMenuCard = (item: MenuItem) => {
+    const outOfStock =
+      !item.is_available || (item.stock_count !== null && item.stock_count <= 0);
+    const qtyInCart = cart
+      .filter((c) => c.item.id === item.id)
+      .reduce((s, c) => s + c.quantity, 0);
+
+    return (
+      <div
+        key={item.id}
+        onClick={() => !outOfStock && setPopupItem(item)}
+        className={`bg-white rounded-2xl border overflow-hidden flex flex-col transition ${
+          outOfStock
+            ? "opacity-55 border-stone-200"
+            : qtyInCart > 0
+            ? "border-orange-500 ring-2 ring-orange-500/20 shadow-sm cursor-pointer active:scale-[0.98]"
+            : "border-stone-200 shadow-xs cursor-pointer active:scale-[0.98]"
+        }`}
+      >
+        <div className="relative aspect-square bg-stone-100 overflow-hidden">
+          <img
+            src={item.image_url || FALLBACK_IMAGE_URL}
+            alt={item.name}
+            loading="lazy"
+            onError={(e) => {
+              (e.currentTarget as HTMLImageElement).src = FALLBACK_IMAGE_URL;
+            }}
+            className="w-full h-full object-cover"
+          />
+          {outOfStock && (
+            <div className="absolute inset-0 bg-black/55 flex items-center justify-center">
+              <span className="px-2.5 py-1 bg-red-600 text-white text-[10px] font-black rounded-lg uppercase">
+                Habis
+              </span>
+            </div>
+          )}
+          {qtyInCart > 0 && (
+            <span className="absolute top-2 right-2 min-w-6 h-6 px-1.5 bg-orange-600 text-white text-xs font-black rounded-full flex items-center justify-center shadow">
+              {qtyInCart}
+            </span>
+          )}
+        </div>
+        <div className="p-3 flex-1 flex flex-col justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-stone-900 leading-snug line-clamp-2">
+              {item.name}
+            </h3>
+            {item.description && (
+              <p className="text-[11px] text-stone-500 line-clamp-1 mt-0.5">
+                {item.description}
+              </p>
+            )}
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-sm font-black text-orange-600">
+              {formatRupiah(item.price_normal)}
+            </span>
+            {!outOfStock && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const hasAddons = Array.isArray(item.addons) && item.addons.length > 0;
+                  if (hasAddons) setPopupItem(item);
+                  else handleAddToCart(item, 1, [], "");
+                }}
+                className="w-8 h-8 rounded-full bg-orange-600 hover:bg-orange-700 text-white flex items-center justify-center shadow-xs active:scale-90 transition shrink-0"
+                title="Tambah 1"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   if (placedOrder) {
+    const statusMeta = getStatusMeta(liveStatus);
     return (
       <div className="min-h-screen bg-stone-50 flex items-center justify-center p-5">
         <div className="bg-white rounded-3xl shadow-xl border border-stone-200 max-w-sm w-full p-7 text-center space-y-4">
@@ -254,20 +470,10 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
             </p>
           </div>
           <div className="bg-stone-50 rounded-2xl p-4 border border-stone-200 space-y-2 text-sm">
-            <div className="flex justify-between">
+            <div className="flex justify-between items-center gap-2">
               <span className="text-stone-500">Status Pesanan</span>
-              <span className={`font-black text-xs px-2 py-0.5 rounded-full ${
-                liveStatus === "completed" || liveStatus === "discounted"
-                  ? "bg-emerald-100 text-emerald-700"
-                  : liveStatus === "on_table"
-                  ? "bg-sky-100 text-sky-700"
-                  : "bg-amber-100 text-amber-800"
-              }`}>
-                {liveStatus === "completed" || liveStatus === "discounted"
-                  ? "Selesai / Lunas"
-                  : liveStatus === "on_table"
-                  ? "Sudah Diantar ke Meja"
-                  : "Sedang Dimasak"}
+              <span className={`font-black text-xs px-2.5 py-0.5 rounded-full ${statusMeta.badgeClass}`}>
+                {statusMeta.label}
               </span>
             </div>
             <div className="flex justify-between">
@@ -294,63 +500,57 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
     );
   }
 
+  const activeStatusMeta = activeOrder ? getStatusMeta(liveStatus) : null;
+
   return (
     <div className="min-h-screen bg-stone-50 pb-28">
-      {/* Official Brand Banner */}
-      <div className="bg-black border-b border-stone-800">
-        <div className="max-w-3xl mx-auto px-4 py-2 flex items-center justify-center">
-          <img
-            src="/menu/banner.jpg"
-            alt="Rawon Medhok TM"
-            className="w-full max-w-[300px] sm:max-w-[380px] h-auto object-contain"
-          />
-        </div>
-      </div>
+      {/* Header with Official Rawon Medhok TM Banner as Background */}
+      <header className="relative bg-black text-white sticky top-0 z-20 shadow-md overflow-hidden">
+        <img
+          src="/menu/banner.jpg"
+          alt=""
+          aria-hidden="true"
+          className="absolute inset-0 w-full h-full object-contain object-center opacity-35 pointer-events-none select-none"
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-black/70 via-black/45 to-black/80 pointer-events-none" />
 
-      {/* Header */}
-      <header className="bg-stone-900 text-white sticky top-0 z-20 shadow-md">
-        <div className="max-w-3xl mx-auto px-4 pt-3.5 pb-3 space-y-3">
+        <div className="relative z-10 max-w-3xl mx-auto px-4 pt-3 pb-2.5 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 bg-orange-600 rounded-xl flex items-center justify-center shrink-0">
+              <div className="w-9 h-9 bg-orange-600 rounded-xl flex items-center justify-center shrink-0 shadow">
                 <UtensilsCrossed className="w-5 h-5" />
               </div>
               <div className="min-w-0">
-                <h1 className="font-black text-base leading-tight truncate">Rawon TM</h1>
-                <div className="flex items-center gap-1 text-[11px] text-stone-300">
+                <h1 className="font-black text-base leading-tight truncate drop-shadow">
+                  Rawon Medhok TM
+                </h1>
+                <div className="flex items-center gap-1 text-[11px] text-stone-200 font-semibold drop-shadow">
                   <MapPin className="w-3 h-3 text-orange-400 shrink-0" />
-                  <select
-                    value={selectedBranch}
-                    onChange={(e) => {
-                      setSelectedBranch(e.target.value);
-                      setCart([]);
-                    }}
-                    className="bg-transparent text-stone-200 font-semibold outline-none cursor-pointer"
-                  >
-                    {branches.map((b) => (
-                      <option key={b.name} value={b.name} className="text-stone-900">
-                        {formatBranchName(b.name)}
-                      </option>
-                    ))}
-                  </select>
+                  <span className="truncate">
+                    {selectedBranch ? formatBranchName(selectedBranch) : "Memuat..."}
+                  </span>
                 </div>
               </div>
             </div>
 
             {orderType === "dine-in" && (
-              <div className="bg-stone-800 border border-stone-700 px-3 py-1.5 rounded-xl text-center shrink-0">
-                <div className="text-[9px] font-bold text-stone-400 uppercase leading-none">Meja</div>
-                <div className="text-sm font-black text-orange-400 leading-tight">{tableNumber}</div>
+              <div className="bg-black/60 backdrop-blur-xs border border-amber-400/50 px-3 py-1 rounded-xl text-center shrink-0">
+                <div className="text-[9px] font-bold text-amber-300 uppercase leading-none">
+                  Meja
+                </div>
+                <div className="text-sm font-black text-white leading-tight">
+                  {tableNumber}
+                </div>
               </div>
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-1.5 bg-stone-800 p-1 rounded-xl">
+          <div className="grid grid-cols-2 gap-1.5 bg-black/55 backdrop-blur-xs border border-white/15 p-1 rounded-xl">
             <button
               type="button"
               onClick={() => setOrderType("dine-in")}
               className={`py-1.5 rounded-lg text-xs font-bold transition ${
-                orderType === "dine-in" ? "bg-orange-600 text-white" : "text-stone-300"
+                orderType === "dine-in" ? "bg-orange-600 text-white shadow" : "text-stone-200"
               }`}
             >
               Makan di Tempat
@@ -359,7 +559,7 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
               type="button"
               onClick={() => setOrderType("takeaway")}
               className={`py-1.5 rounded-lg text-xs font-bold transition ${
-                orderType === "takeaway" ? "bg-orange-600 text-white" : "text-stone-300"
+                orderType === "takeaway" ? "bg-orange-600 text-white shadow" : "text-stone-200"
               }`}
             >
               Bungkus (Takeaway)
@@ -369,7 +569,7 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
       </header>
 
       {/* Search & Category Pills */}
-      <div className="bg-white border-b border-stone-200 sticky top-[116px] z-10">
+      <div className="bg-white border-b border-stone-200 sticky top-[106px] z-10">
         <div className="max-w-3xl mx-auto px-4 py-2.5 space-y-2">
           <div className="relative">
             <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -399,17 +599,44 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
         </div>
       </div>
 
+      {/* Persistent Active Order Pill */}
+      {activeOrder && activeStatusMeta && (
+        <div className="max-w-3xl mx-auto px-4 pt-3">
+          <button
+            type="button"
+            onClick={() => setPlacedOrder(activeOrder)}
+            className={`w-full px-3.5 py-2.5 rounded-2xl border flex items-center justify-between gap-2 text-left text-xs font-bold shadow-xs active:scale-[0.99] transition ${activeStatusMeta.pillClass}`}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Clock className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                Pesanan #{activeOrder.daily_order_number} • {activeStatusMeta.label}
+              </span>
+            </span>
+            <span className="underline shrink-0">Lihat Detail</span>
+          </button>
+        </div>
+      )}
+
       {/* Menu Grid */}
-      <main className="max-w-3xl mx-auto px-4 py-4">
+      <main className="max-w-3xl mx-auto px-4 py-4 space-y-6">
         {errorMsg ? (
-          <div className="p-4 bg-red-50 border border-red-200 text-red-700 rounded-2xl text-sm font-semibold text-center">
-            {errorMsg}
+          <div className="p-5 bg-red-50 border border-red-200 text-red-700 rounded-2xl text-sm font-semibold text-center space-y-3">
+            <p>{errorMsg}</p>
+            <button
+              type="button"
+              onClick={() => fetchMenu(selectedBranch)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Muat Ulang Menu
+            </button>
           </div>
         ) : isLoading ? (
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             {Array.from({ length: 6 }).map((_, i) => (
               <div key={i} className="bg-white rounded-2xl border border-stone-200 overflow-hidden animate-pulse">
-                <div className="h-32 bg-stone-200" />
+                <div className="aspect-square bg-stone-200" />
                 <div className="p-3 space-y-2">
                   <div className="h-3 bg-stone-200 rounded w-3/4" />
                   <div className="h-4 bg-stone-200 rounded w-1/2" />
@@ -421,85 +648,25 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
           <div className="text-center py-16 text-stone-400 text-sm">
             Menu tidak ditemukan.
           </div>
+        ) : groupedSections ? (
+          groupedSections.map((section) => (
+            <section key={section.category} className="space-y-3">
+              <div className="flex items-baseline justify-between border-b border-stone-200 pb-1.5">
+                <h2 className="text-base font-black text-stone-900">
+                  {section.category}
+                </h2>
+                <span className="text-xs font-bold text-stone-400">
+                  {section.items.length} menu
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {section.items.map(renderMenuCard)}
+              </div>
+            </section>
+          ))
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            {filteredMenu.map((item) => {
-              const outOfStock =
-                !item.is_available || (item.stock_count !== null && item.stock_count <= 0);
-              const qtyInCart = cart
-                .filter((c) => c.item.id === item.id)
-                .reduce((s, c) => s + c.quantity, 0);
-
-              return (
-                <div
-                  key={item.id}
-                  onClick={() => !outOfStock && setPopupItem(item)}
-                  className={`bg-white rounded-2xl border overflow-hidden flex flex-col transition ${
-                    outOfStock
-                      ? "opacity-55 border-stone-200"
-                      : qtyInCart > 0
-                      ? "border-orange-500 ring-2 ring-orange-500/20 shadow-sm cursor-pointer active:scale-[0.98]"
-                      : "border-stone-200 shadow-xs cursor-pointer active:scale-[0.98]"
-                  }`}
-                >
-                  <div className="relative h-32 bg-stone-200">
-                    <img
-                      src={item.image_url || FALLBACK_IMAGE_URL}
-                      alt={item.name}
-                      loading="lazy"
-                      onError={(e) => {
-                        (e.currentTarget as HTMLImageElement).src = FALLBACK_IMAGE_URL;
-                      }}
-                      className="w-full h-full object-cover"
-                    />
-                    {outOfStock && (
-                      <div className="absolute inset-0 bg-black/55 flex items-center justify-center">
-                        <span className="px-2.5 py-1 bg-red-600 text-white text-[10px] font-black rounded-lg uppercase">
-                          Habis
-                        </span>
-                      </div>
-                    )}
-                    {qtyInCart > 0 && (
-                      <span className="absolute top-2 right-2 min-w-6 h-6 px-1.5 bg-orange-600 text-white text-xs font-black rounded-full flex items-center justify-center shadow">
-                        {qtyInCart}
-                      </span>
-                    )}
-                  </div>
-                  <div className="p-3 flex-1 flex flex-col justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-bold text-stone-900 leading-snug line-clamp-2">
-                        {item.name}
-                      </h3>
-                      {item.description && (
-                        <p className="text-[11px] text-stone-500 line-clamp-1 mt-0.5">
-                          {item.description}
-                        </p>
-                      )}
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-black text-orange-600">
-                        {formatRupiah(item.price_normal)}
-                      </span>
-                      {!outOfStock && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            const hasAddons = Array.isArray(item.addons) && item.addons.length > 0;
-                            if (hasAddons) setPopupItem(item);
-                            else handleAddToCart(item, 1, [], "");
-                          }}
-                          className="w-8 h-8 rounded-full bg-orange-600 hover:bg-orange-700 text-white flex items-center justify-center shadow-xs active:scale-90 transition"
-                          title="Tambah 1"
-                        >
-                          <Plus className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+            {filteredMenu.map(renderMenuCard)}
           </div>
         )}
       </main>
@@ -537,6 +704,21 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {/* Read-only Order Context Strip */}
+              <div className="bg-orange-50 border border-orange-200 rounded-xl px-3.5 py-2.5 space-y-0.5">
+                <div className="text-xs font-black text-stone-900">
+                  {orderType === "dine-in"
+                    ? `Meja ${tableNumber} • Makan di Tempat`
+                    : "Bungkus (Takeaway)"}{" "}
+                  • {formatBranchName(selectedBranch)}
+                </div>
+                {orderType === "dine-in" && (
+                  <p className="text-[11px] text-orange-800">
+                    Pesan tambahan di meja yang sama otomatis digabung ke 1 tagihan.
+                  </p>
+                )}
+              </div>
+
               {cart.map((entry) => {
                 const spec = buildSpecialNotes(entry.selectedAddons, entry.notes);
                 return (
@@ -546,12 +728,22 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
                   >
                     <div className="flex-1 min-w-0">
                       <div className="font-bold text-sm text-stone-900">{entry.item.name}</div>
-                      {spec && <div className="text-[11px] text-stone-500">{spec}</div>}
-                      <div className="text-xs font-black text-orange-600 mt-1">
-                        {formatRupiah(entry.item.price_normal * entry.quantity)}
+                      {spec && <div className="text-[11px] text-stone-500 mt-0.5">{spec}</div>}
+                      <div className="flex items-center gap-3 mt-1">
+                        <span className="text-xs font-black text-orange-600">
+                          {formatRupiah(entry.item.price_normal * entry.quantity)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setEditingCartEntry(entry)}
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-stone-600 hover:text-orange-600 underline"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          Ubah
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         onClick={() => updateQty(entry.id, -1)}
                         className="w-8 h-8 bg-white border border-stone-300 rounded-lg flex items-center justify-center"
@@ -574,43 +766,30 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
                 );
               })}
 
-              <div className="pt-2 border-t border-stone-200 space-y-2.5">
-                {orderType === "dine-in" && (
-                  <div>
-                    <label className="block text-[11px] font-bold text-stone-500 uppercase mb-1">
-                      Nomor Meja
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={tableNumber}
-                      onChange={(e) => setTableNumber(e.target.value)}
-                      className="w-full rounded-xl border border-stone-300 px-3.5 py-2 text-sm font-bold outline-none focus:border-orange-500"
-                    />
-                  </div>
-                )}
+              {/* Side-by-side Optional Name & WhatsApp */}
+              <div className="pt-2 border-t border-stone-200 grid grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-[11px] font-bold text-stone-500 uppercase mb-1">
-                    Nama Anda (Opsional)
+                    Nama (Opsional)
                   </label>
                   <input
                     type="text"
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
                     placeholder="Contoh: Budi"
-                    className="w-full rounded-xl border border-stone-300 px-3.5 py-2 text-sm outline-none focus:border-orange-500"
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-orange-500"
                   />
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold text-stone-500 uppercase mb-1">
-                    No. WhatsApp (Opsional)
+                    No. WA (Opsional)
                   </label>
                   <input
                     type="tel"
                     value={phoneNumber}
                     onChange={(e) => setPhoneNumber(e.target.value)}
                     placeholder="08xxxxxxxxxx"
-                    className="w-full rounded-xl border border-stone-300 px-3.5 py-2 text-sm outline-none focus:border-orange-500"
+                    className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-orange-500"
                   />
                 </div>
               </div>
@@ -643,11 +822,30 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
         </div>
       )}
 
+      {/* Add Item Customize Modal (showStock hidden from customers) */}
       <ItemCustomizeModal
         item={popupItem}
-        orderType="dine-in"
+        orderType={orderType}
+        showStock={false}
         onClose={() => setPopupItem(null)}
         onConfirm={handleAddToCart}
+      />
+
+      {/* Edit Cart Entry Modal */}
+      <ItemCustomizeModal
+        item={editingCartEntry?.item || null}
+        orderType={orderType}
+        showStock={false}
+        initialQty={editingCartEntry?.quantity}
+        initialAddons={editingCartEntry?.selectedAddons}
+        initialNotes={editingCartEntry?.notes}
+        confirmLabel="Simpan"
+        onClose={() => setEditingCartEntry(null)}
+        onConfirm={(_item, q, sel, n) => {
+          if (editingCartEntry) {
+            handleUpdateCartEntry(editingCartEntry.id, q, sel, n);
+          }
+        }}
       />
     </div>
   );
