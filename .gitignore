@@ -10,3 +10,4 @@ __pycache__/
 *.pyc
 fix_db.py
 implementation_plan.md
+picture/

@@ -296,6 +296,17 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
 
   return (
     <div className="min-h-screen bg-stone-50 pb-28">
+      {/* Official Brand Banner */}
+      <div className="bg-black border-b border-stone-800">
+        <div className="max-w-3xl mx-auto px-4 py-2 flex items-center justify-center">
+          <img
+            src="/menu/banner.jpg"
+            alt="Rawon Medhok TM"
+            className="w-full max-w-[300px] sm:max-w-[380px] h-auto object-contain"
+          />
+        </div>
+      </div>
+
       {/* Header */}
       <header className="bg-stone-900 text-white sticky top-0 z-20 shadow-md">
         <div className="max-w-3xl mx-auto px-4 pt-3.5 pb-3 space-y-3">

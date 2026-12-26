@@ -57,8 +57,8 @@ export default function AdminPage() {
     () => getAdminCache<Branch[]>("branches") || []
   );
   const [branchFilter, setBranchFilter] = useState("all");
-  const [preset, setPreset] = useState<"today" | "yesterday" | "7d" | "30d" | "custom">("30d");
-  const [startDate, setStartDate] = useState(() => getTodayWIBIsoDate(-29));
+  const [preset, setPreset] = useState<"today" | "yesterday" | "7d" | "30d" | "custom">("today");
+  const [startDate, setStartDate] = useState(() => getTodayWIBIsoDate(0));
   const [endDate, setEndDate] = useState(() => getTodayWIBIsoDate(0));
 
   const cacheKey = `analytics:${branchFilter}:${startDate}:${endDate}`;
