@@ -62,12 +62,17 @@ import PrinterStatusBar from "../../components/PrinterStatusBar";
 import OrderEntryPanel from "../../components/OrderEntryPanel";
 import VoidRefundModal from "../../components/VoidRefundModal";
 import { useToast } from "../../components/ToastProvider";
+import { useModalBackButton } from "../../hooks/useModalBackButton";
+import CheckoutModal from "./components/CheckoutModal";
+import {
+  CancelBillModal,
+  MergeBillsModal,
+  MoveTableModal,
+} from "./components/BillActionModals";
 
 interface CashierPageProps {
   branchParam?: string;
 }
-
-const CASH_PRESETS = [10000, 20000, 50000, 100000];
 
 export default function CashierPage({ branchParam }: CashierPageProps) {
   const lockedBranch = branchParam || "GAYUNG_SARI";
@@ -92,25 +97,18 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
 
   // Move Table & Cancel Bill modals
   const [moveOrder, setMoveOrder] = useState<Order | null>(null);
-  const [moveToTable, setMoveToTable] = useState("");
   const [cancelBillOrder, setCancelBillOrder] = useState<Order | null>(null);
-  const [cancelBillReason, setCancelBillReason] = useState("");
-  const [cancelRestoreStock, setCancelRestoreStock] = useState(true);
 
   // Checkout / Payment modal
   const [checkoutOrder, setCheckoutOrder] = useState<Order | null>(null);
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("Tunai");
-  const [cashInput, setCashInput] = useState("");
-  const [discountEnabled, setDiscountEnabled] = useState(false);
-  const [discountType, setDiscountType] = useState<"rp" | "pct">("rp");
-  const [discountValue, setDiscountValue] = useState("");
-  const [discountReason, setDiscountReason] = useState("");
   const [isPaying, setIsPaying] = useState(false);
 
   // Merge & Void modals
   const [mergeSourceOrder, setMergeSourceOrder] = useState<Order | null>(null);
   const [voidItem, setVoidItem] = useState<OrderItem | null>(null);
   const [voidItemIsPaid, setVoidItemIsPaid] = useState(false);
+
+  useModalBackButton(Boolean(voidItem), () => setVoidItem(null));
 
   // Cash Shift state
   const [activeShift, setActiveShift] = useState<CashShift | null>(null);
@@ -341,41 +339,25 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
 
   const openCheckoutModal = (order: Order) => {
     setCheckoutOrder(order);
-    const ot = (order.order_type || "").toLowerCase();
-    if (ot === "gofood") setPaymentMethod("GoFood");
-    else if (ot === "grabfood") setPaymentMethod("GrabFood");
-    else if (ot === "shopeefood") setPaymentMethod("ShopeeFood");
-    else setPaymentMethod("Tunai");
-    setCashInput(String(Math.round(getOrderFinalTotal(order))));
-    setDiscountEnabled(false);
-    setDiscountType("rp");
-    setDiscountValue("");
-    setDiscountReason("");
   };
 
-  const computedDiscount = useMemo(() => {
-    if (!checkoutOrder || !discountEnabled) return 0;
-    const raw = parseFloat(discountValue) || 0;
-    if (raw <= 0) return 0;
-    if (discountType === "pct") {
-      return Math.min(checkoutOrder.total_amount, Math.round((checkoutOrder.total_amount * Math.min(100, raw)) / 100));
-    }
-    return Math.min(checkoutOrder.total_amount, Math.round(raw));
-  }, [checkoutOrder, discountEnabled, discountType, discountValue]);
+  const handleCompletePayment = async (payload: {
+    order: Order;
+    paymentMethod: PaymentMethod;
+    cashReceived: number;
+    discountAmount: number;
+    discountReason: string;
+    printReceipt: boolean;
+  }) => {
+    const { order, paymentMethod, cashReceived, discountAmount, discountReason, printReceipt } = payload;
+    const finalTotal = Math.max(0, Number(order.total_amount || 0) - discountAmount);
+    const change = Math.max(0, cashReceived - finalTotal);
 
-  const finalCheckoutTotal = checkoutOrder
-    ? Math.max(0, Number(checkoutOrder.total_amount || 0) - computedDiscount)
-    : 0;
-  const parsedCashReceived = parseFloat(cashInput) || 0;
-  const cashChange = Math.max(0, parsedCashReceived - finalCheckoutTotal);
-
-  const handleCompletePayment = async (printAfter: boolean) => {
-    if (!checkoutOrder) return;
-    if (discountEnabled && computedDiscount > 0 && !discountReason.trim()) {
+    if (discountAmount > 0 && !discountReason.trim()) {
       showToast("Isi alasan diskon terlebih dahulu", "warning");
       return;
     }
-    if (paymentMethod === "Tunai" && parsedCashReceived < finalCheckoutTotal) {
+    if (paymentMethod === "Tunai" && cashReceived < finalTotal) {
       showToast("Uang tunai kurang dari total tagihan", "warning");
       return;
     }
@@ -383,38 +365,38 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
     setIsPaying(true);
     try {
       const { error: rpcErr } = await supabase.rpc("complete_order_payment", {
-        p_order_id: checkoutOrder.id,
+        p_order_id: order.id,
         p_payment_method: paymentMethod,
-        p_cash_received: paymentMethod === "Tunai" ? parsedCashReceived : null,
-        p_discount_amount: computedDiscount,
-        p_discount_reason: discountEnabled ? discountReason.trim() : null,
+        p_cash_received: paymentMethod === "Tunai" ? cashReceived : null,
+        p_discount_amount: discountAmount,
+        p_discount_reason: discountAmount > 0 ? discountReason.trim() : null,
         p_shift_id: activeShift?.id ?? null,
       });
       if (rpcErr) throw rpcErr;
 
-      const fresh = await fetchFreshOrder(checkoutOrder.id);
+      const fresh = await fetchFreshOrder(order.id);
       setCheckoutOrder(null);
       setSelectedOrderId(null);
       await refresh();
 
       if (paymentMethod === "Tunai") {
-        showToast(`Lunas! Kembalian: ${formatRupiah(cashChange)}`, "success");
+        showToast(`Lunas! Kembalian: ${formatRupiah(change)}`, "success");
       } else {
         showToast(`Pembayaran ${paymentMethod} berhasil!`, "success");
       }
 
-      if (fresh && (printAfter || printer.settings.autoPrintReceipt)) {
+      if (fresh && (printReceipt || printer.settings.autoPrintReceipt)) {
         try {
           await printPaidReceipt(fresh, activeBranchObj, auth.user?.username);
         } catch (pErr) {
           showToast(
-            pErr instanceof Error ? `Lunas, tapi cetak gagal: ${pErr.message}` : "Lunas, tapi cetak gagal",
+            `Lunas, tapi cetak gagal: ${extractErrorMessage(pErr, "Printer error")}`,
             "warning"
           );
         }
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Pembayaran gagal", "error");
+      showToast(extractErrorMessage(err, "Pembayaran gagal"), "error");
     } finally {
       setIsPaying(false);
     }
@@ -424,10 +406,10 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
     try {
       await printProformaBill(order, activeBranchObj, auth.user?.username);
       await supabase.rpc("mark_bill_printed", { p_order_id: order.id });
-      showToast("Tagihan (belum lunas) dikirim ke printer!", "success");
+      showToast("Tagihan dikirim ke printer!", "success");
       refresh();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Gagal mencetak tagihan", "error");
+      showToast(extractErrorMessage(err, "Gagal mencetak tagihan"), "error");
     }
   };
 
@@ -436,7 +418,7 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
       await printPaidReceipt(order, activeBranchObj, auth.user?.username);
       showToast("Struk lunas dikirim ke printer!", "success");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Gagal mencetak struk", "error");
+      showToast(extractErrorMessage(err, "Gagal mencetak struk"), "error");
     }
   };
 
@@ -447,7 +429,7 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
       showToast("Tiket dapur dicetak!", "success");
       refresh();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Gagal mencetak tiket dapur", "error");
+      showToast(extractErrorMessage(err, "Gagal mencetak tiket dapur"), "error");
     }
   };
 
@@ -484,19 +466,17 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
       await refresh();
       showToast("Kedua tagihan berhasil digabung menjadi 1 struk!", "success");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Gagal menggabung tagihan", "error");
+      showToast(extractErrorMessage(err, "Gagal menggabung tagihan"), "error");
     }
   };
 
-  const handleMoveTable = async () => {
-    if (!moveOrder) return;
-    const newT = parseInt(moveToTable, 10);
+  const handleMoveTable = async (order: Order, newT: number) => {
     if (!newT || newT <= 0) {
       showToast("Masukkan nomor meja tujuan yang benar", "warning");
       return;
     }
     const { error: rpcErr } = await supabase.rpc("move_order_table", {
-      p_order_id: moveOrder.id,
+      p_order_id: order.id,
       p_new_table: newT,
     });
     if (rpcErr) {
@@ -504,27 +484,25 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
       return;
     }
     setMoveOrder(null);
-    setMoveToTable("");
     await refresh();
     showToast(`Pesanan berhasil dipindah ke Meja ${newT}!`, "success");
   };
 
-  const handleCancelBill = async () => {
-    if (!cancelBillOrder || !cancelBillReason.trim()) {
+  const handleCancelBill = async (order: Order, reason: string, restoreStock: boolean) => {
+    if (!reason.trim()) {
       showToast("Alasan pembatalan wajib diisi", "warning");
       return;
     }
     const { error: rpcErr } = await supabase.rpc("cancel_order", {
-      p_order_id: cancelBillOrder.id,
-      p_reason: cancelBillReason.trim(),
-      p_restore_stock: cancelRestoreStock,
+      p_order_id: order.id,
+      p_reason: reason.trim(),
+      p_restore_stock: restoreStock,
     });
     if (rpcErr) {
       showToast(rpcErr.message, "error");
       return;
     }
     setCancelBillOrder(null);
-    setCancelBillReason("");
     setSelectedOrderId(null);
     await Promise.all([refresh(), loadMenu()]);
     showToast("Tagihan dibatalkan & tercatat di Log Audit Admin", "success");
@@ -542,7 +520,7 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
       await loadActiveShift();
       showToast("Shift kasir berhasil dibuka!", "success");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Gagal membuka shift", "error");
+      showToast(extractErrorMessage(err, "Gagal membuka shift"), "error");
     } finally {
       setIsShiftBusy(false);
     }
@@ -598,7 +576,7 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
         // optional print
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Gagal menutup shift", "error");
+      showToast(extractErrorMessage(err, "Gagal menutup shift"), "error");
     } finally {
       setIsShiftBusy(false);
     }
@@ -1312,10 +1290,7 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
                   <div className="grid grid-cols-2 gap-2">
                     {selectedOrder.order_type.toLowerCase() === "dine-in" && (
                       <button
-                        onClick={() => {
-                          setMoveOrder(selectedOrder);
-                          setMoveToTable(String(selectedOrder.table_number || ""));
-                        }}
+                        onClick={() => setMoveOrder(selectedOrder)}
                         className="py-2 px-3 bg-white border border-stone-200 text-stone-700 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5"
                       >
                         <ArrowLeftRight className="w-3.5 h-3.5 text-sky-600" />
@@ -1323,11 +1298,7 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
                       </button>
                     )}
                     <button
-                      onClick={() => {
-                        setCancelBillOrder(selectedOrder);
-                        setCancelBillReason("");
-                        setCancelRestoreStock(true);
-                      }}
+                      onClick={() => setCancelBillOrder(selectedOrder)}
                       className={`py-2 px-3 bg-white border border-red-200 text-red-600 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 ${
                         selectedOrder.order_type.toLowerCase() !== "dine-in" ? "col-span-2" : ""
                       }`}
@@ -1368,351 +1339,32 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
         </div>
       )}
 
-      {/* Checkout / Payment Sheet */}
-      {checkoutOrder && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-end sm:items-center justify-center">
-          <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl shadow-2xl max-h-[92vh] flex flex-col overflow-hidden">
-            <div className="px-5 py-4 border-b border-stone-200 flex items-center justify-between bg-emerald-50">
-              <div>
-                <h2 className="font-black text-base text-emerald-950">
-                  Pembayaran Order #{checkoutOrder.daily_order_number || checkoutOrder.id}
-                </h2>
-                <p className="text-xs text-emerald-700">
-                  {getChannelLabel(checkoutOrder.order_type)}
-                  {checkoutOrder.table_number > 0 ? ` • Meja ${checkoutOrder.table_number}` : ""}
-                </p>
-              </div>
-              <button onClick={() => setCheckoutOrder(null)} className="p-1.5 rounded-lg hover:bg-emerald-100">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      <CheckoutModal
+        order={checkoutOrder}
+        isPaying={isPaying}
+        onClose={() => setCheckoutOrder(null)}
+        onPrintProformaBill={handlePrintProformaBill}
+        onCompletePayment={handleCompletePayment}
+      />
 
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              {/* Total Display */}
-              <div className="bg-stone-900 text-white rounded-2xl p-4 text-center">
-                <div className="text-xs text-stone-400 uppercase font-bold">Total yang Harus Dibayar</div>
-                <div className="text-3xl font-black text-emerald-400 mt-1">
-                  {formatRupiah(finalCheckoutTotal)}
-                </div>
-                {computedDiscount > 0 && (
-                  <div className="text-xs text-amber-300 mt-1">
-                    Hemat {formatRupiah(computedDiscount)} dari {formatRupiah(checkoutOrder.total_amount)}
-                  </div>
-                )}
-              </div>
+      <MergeBillsModal
+        sourceOrder={mergeSourceOrder}
+        openOrders={openOrders}
+        onClose={() => setMergeSourceOrder(null)}
+        onMerge={handleMergeBills}
+      />
 
-              {/* Payment Method */}
-              <div className="space-y-3">
-                <div>
-                  <p className="text-xs font-bold text-stone-500 uppercase tracking-wider mb-2">
-                    Pembayaran di Kasir
-                  </p>
-                  <div className="grid grid-cols-3 gap-2">
-                    {([
-                      { id: "Tunai", icon: Banknote },
-                      { id: "QRIS", icon: QrCode },
-                      { id: "Transfer Bank", icon: CreditCard },
-                    ] as const).map((m) => {
-                      const Icon = m.icon;
-                      const active = paymentMethod === m.id;
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => setPaymentMethod(m.id)}
-                          className={`p-3 rounded-xl border-2 flex flex-col items-center gap-1 text-xs font-bold transition ${
-                            active
-                              ? "border-emerald-600 bg-emerald-50 text-emerald-800"
-                              : "border-stone-200 text-stone-600"
-                          }`}
-                        >
-                          <Icon className="w-5 h-5" />
-                          {m.id === "Transfer Bank" ? "Transfer" : m.id}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+      <MoveTableModal
+        order={moveOrder}
+        onClose={() => setMoveOrder(null)}
+        onConfirm={handleMoveTable}
+      />
 
-                <div>
-                  <p className="text-xs font-bold text-stone-500 uppercase tracking-wider mb-2">
-                    Online Delivery (Platform)
-                  </p>
-                  <div className="grid grid-cols-3 gap-2">
-                    {([
-                      { id: "GoFood", activeCls: "border-emerald-600 bg-emerald-50 text-emerald-800" },
-                      { id: "GrabFood", activeCls: "border-green-600 bg-green-50 text-green-800" },
-                      { id: "ShopeeFood", activeCls: "border-orange-600 bg-orange-50 text-orange-800" },
-                    ] as const).map((m) => {
-                      const active = paymentMethod === m.id;
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => setPaymentMethod(m.id)}
-                          className={`py-2.5 px-2 rounded-xl border-2 text-xs font-black transition ${
-                            active ? m.activeCls : "border-stone-200 text-stone-600"
-                          }`}
-                        >
-                          {m.id}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-
-              {/* Cash Quick Denomination Calculator */}
-              {paymentMethod === "Tunai" && (
-                <div className="space-y-2.5">
-                  <p className="text-xs font-bold text-stone-500 uppercase tracking-wider">
-                    Uang Diterima (Rp)
-                  </p>
-                  <input
-                    type="number"
-                    min={0}
-                    value={cashInput}
-                    onChange={(e) => setCashInput(e.target.value)}
-                    className="w-full rounded-xl border-2 border-stone-300 px-4 py-3 text-xl font-black text-right outline-none focus:border-emerald-500"
-                  />
-                  <div className="grid grid-cols-3 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setCashInput(String(Math.round(finalCheckoutTotal)))}
-                      className="py-2 rounded-lg bg-emerald-100 text-emerald-800 text-xs font-bold"
-                    >
-                      Uang Pas
-                    </button>
-                    {CASH_PRESETS.map((amt) => (
-                      <button
-                        key={amt}
-                        type="button"
-                        onClick={() => setCashInput(String(amt))}
-                        className="py-2 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-800 text-xs font-bold"
-                      >
-                        {amt / 1000}rb
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => setCashInput(String((parseFloat(cashInput) || 0) + 5000))}
-                      className="py-2 rounded-lg bg-amber-100 text-amber-800 text-xs font-bold"
-                    >
-                      +5rb
-                    </button>
-                  </div>
-
-                  <div
-                    className={`p-3 rounded-xl flex items-center justify-between ${
-                      parsedCashReceived >= finalCheckoutTotal
-                        ? "bg-emerald-50 border border-emerald-200 text-emerald-900"
-                        : "bg-red-50 border border-red-200 text-red-700"
-                    }`}
-                  >
-                    <span className="text-xs font-bold uppercase">
-                      {parsedCashReceived >= finalCheckoutTotal ? "Kembalian" : "Kurang"}
-                    </span>
-                    <span className="text-xl font-black">
-                      {formatRupiah(
-                        parsedCashReceived >= finalCheckoutTotal
-                          ? cashChange
-                          : finalCheckoutTotal - parsedCashReceived
-                      )}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {/* Optional Discount */}
-              <div className="border-t border-stone-200 pt-3">
-                <label className="flex items-center justify-between cursor-pointer">
-                  <span className="text-xs font-bold text-stone-600 uppercase">Tambah Diskon?</span>
-                  <input
-                    type="checkbox"
-                    checked={discountEnabled}
-                    onChange={(e) => setDiscountEnabled(e.target.checked)}
-                    className="w-4 h-4 accent-orange-600"
-                  />
-                </label>
-                {discountEnabled && (
-                  <div className="mt-2.5 space-y-2">
-                    <div className="flex gap-2">
-                      <select
-                        value={discountType}
-                        onChange={(e) => setDiscountType(e.target.value as "rp" | "pct")}
-                        className="rounded-xl border border-stone-300 px-3 py-2 text-sm font-bold bg-stone-50"
-                      >
-                        <option value="rp">Rp</option>
-                        <option value="pct">%</option>
-                      </select>
-                      <input
-                        type="number"
-                        min={0}
-                        value={discountValue}
-                        onChange={(e) => setDiscountValue(e.target.value)}
-                        placeholder={discountType === "rp" ? "Contoh: 5000" : "Contoh: 10"}
-                        className="flex-1 rounded-xl border border-stone-300 px-3 py-2 text-sm font-bold outline-none focus:border-orange-500"
-                      />
-                    </div>
-                    <input
-                      type="text"
-                      value={discountReason}
-                      onChange={(e) => setDiscountReason(e.target.value)}
-                      placeholder="Alasan diskon (wajib diisi)"
-                      className="w-full rounded-xl border border-stone-300 px-3 py-2 text-xs outline-none focus:border-orange-500"
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="p-4 border-t border-stone-200 bg-stone-50 space-y-2 pb-safe">
-              <button
-                disabled={isPaying || (paymentMethod === "Tunai" && parsedCashReceived < finalCheckoutTotal)}
-                onClick={() => handleCompletePayment(true)}
-                className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl font-black text-sm flex items-center justify-center gap-2"
-              >
-                <CheckCircle2 className="w-5 h-5" />
-                {isPaying ? "Memproses..." : "Bayar & Cetak Struk"}
-              </button>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  disabled={isPaying}
-                  onClick={() => handlePrintProformaBill(checkoutOrder)}
-                  className="py-2.5 bg-white border border-amber-300 text-amber-800 rounded-xl text-xs font-bold"
-                >
-                  Cetak Tagihan Dulu
-                </button>
-                <button
-                  disabled={isPaying || (paymentMethod === "Tunai" && parsedCashReceived < finalCheckoutTotal)}
-                  onClick={() => handleCompletePayment(false)}
-                  className="py-2.5 bg-stone-900 disabled:opacity-50 text-white rounded-xl text-xs font-bold"
-                >
-                  Bayar Tanpa Cetak
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Merge Bills Modal */}
-      {mergeSourceOrder && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center">
-          <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-5 space-y-3 max-h-[80vh] overflow-y-auto pb-safe">
-            <div className="flex items-center justify-between">
-              <h3 className="font-black text-base">
-                Gabung #{mergeSourceOrder.daily_order_number || mergeSourceOrder.id} ke...
-              </h3>
-              <button onClick={() => setMergeSourceOrder(null)} className="p-1 rounded-lg hover:bg-stone-100">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <p className="text-xs text-stone-500">
-              Pilih tagihan aktif lain yang ingin digabung menjadi 1 struk:
-            </p>
-            {openOrders.filter((o) => o.id !== mergeSourceOrder.id).length === 0 ? (
-              <div className="py-8 text-center text-sm text-stone-400">
-                Tidak ada tagihan aktif lain untuk digabung.
-              </div>
-            ) : (
-              openOrders
-                .filter((o) => o.id !== mergeSourceOrder.id)
-                .map((target) => (
-                  <button
-                    key={target.id}
-                    onClick={() => handleMergeBills(target.id)}
-                    className="w-full p-3.5 rounded-xl border border-stone-200 hover:border-indigo-500 bg-stone-50 flex items-center justify-between text-left"
-                  >
-                    <div>
-                      <div className="font-black text-sm">
-                        Order #{target.daily_order_number || target.id}
-                        {target.table_number > 0 ? ` • Meja ${target.table_number}` : ""}
-                      </div>
-                      <div className="text-xs text-stone-500">
-                        {getChannelLabel(target.order_type)} • {target.customer_name || "Umum"}
-                      </div>
-                    </div>
-                    <span className="font-black text-sm text-stone-900">
-                      {formatRupiah(getOrderFinalTotal(target))}
-                    </span>
-                  </button>
-                ))
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Move Table Modal */}
-      {moveOrder && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center">
-          <div className="bg-white w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl p-5 space-y-4 pb-safe">
-            <div className="flex items-center justify-between">
-              <h3 className="font-black text-base">
-                Pindah Meja (Order #{moveOrder.daily_order_number || moveOrder.id})
-              </h3>
-              <button onClick={() => setMoveOrder(null)} className="p-1 rounded-lg hover:bg-stone-100">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div>
-              <label className="text-xs font-bold text-stone-500 uppercase">Nomor Meja Tujuan</label>
-              <input
-                type="number"
-                min={1}
-                value={moveToTable}
-                onChange={(e) => setMoveToTable(e.target.value)}
-                className="w-full mt-1 rounded-xl border-2 border-stone-300 px-4 py-3 text-xl font-black text-center outline-none focus:border-sky-500"
-              />
-            </div>
-            <button
-              onClick={handleMoveTable}
-              className="w-full py-3 bg-sky-600 hover:bg-sky-700 text-white rounded-xl font-bold text-sm"
-            >
-              Simpan Pindah Meja
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Cancel Bill Modal */}
-      {cancelBillOrder && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center">
-          <div className="bg-white w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl p-5 space-y-4 pb-safe">
-            <div className="flex items-center justify-between">
-              <h3 className="font-black text-base text-red-700">
-                Batalkan Bill #{cancelBillOrder.daily_order_number || cancelBillOrder.id}
-              </h3>
-              <button onClick={() => setCancelBillOrder(null)} className="p-1 rounded-lg hover:bg-stone-100">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <input
-              type="text"
-              value={cancelBillReason}
-              onChange={(e) => setCancelBillReason(e.target.value)}
-              placeholder="Alasan pembatalan (wajib diisi)"
-              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm outline-none focus:border-red-500"
-            />
-            <label className="flex items-center justify-between p-3 bg-stone-50 rounded-xl border border-stone-200 cursor-pointer text-xs font-bold">
-              <span>Kembalikan stok bahan baku?</span>
-              <input
-                type="checkbox"
-                checked={cancelRestoreStock}
-                onChange={(e) => setCancelRestoreStock(e.target.checked)}
-                className="w-4 h-4 accent-orange-600"
-              />
-            </label>
-            <button
-              onClick={handleCancelBill}
-              disabled={!cancelBillReason.trim()}
-              className="w-full py-3 bg-red-600 disabled:opacity-50 text-white rounded-xl font-bold text-sm"
-            >
-              Batalkan Tagihan Sekarang
-            </button>
-          </div>
-        </div>
-      )}
+      <CancelBillModal
+        order={cancelBillOrder}
+        onClose={() => setCancelBillOrder(null)}
+        onConfirm={handleCancelBill}
+      />
 
       <VoidRefundModal
         item={voidItem}

@@ -3,6 +3,7 @@ import type { Session } from "@supabase/supabase-js";
 import { supabase, usernameToEmail, invokeStaffAuth } from "../lib/supabase";
 import { StaffUser, UserRole } from "../types/pos";
 import { formatBranchName } from "../utils/format";
+import { extractErrorMessage } from "../utils/stock";
 
 const LAST_PORTAL_KEY = "rawon_tm_last_portal";
 
@@ -122,7 +123,7 @@ export function useAuth(allowedRoles?: UserRole[], requiredBranch?: string) {
       setUser(staff);
       return staff;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Gagal masuk. Periksa username & password.";
+      const msg = extractErrorMessage(err, "Gagal masuk. Periksa username & password.");
       setLoginError(msg);
       throw new Error(msg);
     } finally {

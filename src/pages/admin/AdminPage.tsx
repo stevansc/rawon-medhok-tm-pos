@@ -15,6 +15,7 @@ import { getAdminCache, setAdminCache } from "../../lib/adminCache";
 import { AdminAnalytics, Branch } from "../../types/pos";
 import { useAuth, saveLastPortal } from "../../hooks/useAuth";
 import { formatBranchName, getTodayWIBIsoDate } from "../../utils/format";
+import { extractErrorMessage } from "../../utils/stock";
 import LoginScreen from "../../components/LoginScreen";
 import { useToast } from "../../components/ToastProvider";
 import AnalyticsTab from "./tabs/AnalyticsTab";
@@ -116,7 +117,7 @@ export default function AdminPage() {
       setAdminCache(key, fresh);
     } catch (err) {
       if (!cached) {
-        showToast(err instanceof Error ? err.message : "Gagal memuat analitik", "error");
+        showToast(extractErrorMessage(err, "Gagal memuat analitik"), "error");
       }
     } finally {
       setIsLoading(false);

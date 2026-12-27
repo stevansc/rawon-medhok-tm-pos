@@ -16,6 +16,7 @@ import {
 } from "../../../utils/format";
 import VoidRefundModal from "../../../components/VoidRefundModal";
 import { useToast } from "../../../components/ToastProvider";
+import { extractErrorMessage } from "../../../utils/stock";
 
 interface TransactionsTabProps {
   branchFilter: string;
@@ -60,7 +61,7 @@ export default function TransactionsTab({
       if (error) throw error;
       setOrders((data || []) as unknown as Order[]);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Gagal memuat transaksi", "error");
+      showToast(extractErrorMessage(err, "Gagal memuat transaksi"), "error");
     } finally {
       setLoading(false);
     }

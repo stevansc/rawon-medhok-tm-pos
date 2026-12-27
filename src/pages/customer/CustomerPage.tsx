@@ -30,6 +30,7 @@ import {
 } from "../../utils/stock";
 import ItemCustomizeModal from "../../components/ItemCustomizeModal";
 import { useToast } from "../../components/ToastProvider";
+import { useModalBackButton, useRootBackGuard } from "../../hooks/useModalBackButton";
 
 interface CustomerPageProps {
   branchParam?: string;
@@ -46,6 +47,36 @@ interface PlacedOrderResult {
 }
 
 const ORDER_EXPIRY_MS = 6 * 60 * 60 * 1000; // 6 hours
+const MENU_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+
+function normalizeBranchSlug(raw?: string): string {
+  if (!raw) return "";
+  const clean = raw.trim();
+  if (clean.toLowerCase() === "pusat") return "Pusat";
+  return clean.toUpperCase();
+}
+
+function readCachedPublicMenu(branch: string): MenuItem[] | null {
+  try {
+    const raw = sessionStorage.getItem(`rtm_pub_menu:${branch}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { items: MenuItem[]; ts: number };
+    if (Date.now() - parsed.ts < MENU_CACHE_TTL_MS && Array.isArray(parsed.items)) {
+      return parsed.items;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeCachedPublicMenu(branch: string, items: MenuItem[]) {
+  try {
+    sessionStorage.setItem(`rtm_pub_menu:${branch}`, JSON.stringify({ items, ts: Date.now() }));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function getStatusMeta(status: string) {
   if (status === "completed" || status === "discounted") {
@@ -78,20 +109,26 @@ function getStatusMeta(status: string) {
 
 export default function CustomerPage({ branchParam, tableParam }: CustomerPageProps) {
   const { showToast } = useToast();
+  const initialBranch = normalizeBranchSlug(branchParam);
   const [branches, setBranches] = useState<Branch[]>([]);
-  const [selectedBranch, setSelectedBranch] = useState(branchParam || "");
+  const [selectedBranch, setSelectedBranch] = useState(initialBranch);
   const tableNumber = tableParam && /^\d+$/.test(tableParam) ? tableParam : "1";
   const [orderType, setOrderType] = useState<"dine-in" | "takeaway">("dine-in");
   const [customerName, setCustomerName] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
 
-  const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
+  const [menuItems, setMenuItems] = useState<MenuItem[]>(
+    () => (initialBranch ? readCachedPublicMenu(initialBranch) || [] : [])
+  );
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [search, setSearch] = useState("");
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(
+    () => !(initialBranch && Boolean(readCachedPublicMenu(initialBranch)))
+  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [cart, setCart] = useState<CartEntry[]>([]);
+  const [cartHydrated, setCartHydrated] = useState(false);
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [cartError, setCartError] = useState<string | null>(null);
   const [popupItem, setPopupItem] = useState<MenuItem | null>(null);
@@ -105,6 +142,48 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
   const storageKey = selectedBranch
     ? `rawon_tm_order:${selectedBranch}:${orderType === "dine-in" ? tableNumber : "takeaway"}`
     : null;
+  const cartStorageKey = selectedBranch
+    ? `rtm_pub_cart:${selectedBranch}:${tableNumber}`
+    : null;
+
+  // Stack-aware mobile hardware/gesture back button handling
+  useModalBackButton(isCartOpen, () => setIsCartOpen(false));
+  useModalBackButton(Boolean(popupItem), () => setPopupItem(null));
+  useModalBackButton(Boolean(editingCartEntry), () => setEditingCartEntry(null));
+  useModalBackButton(Boolean(placedOrder), () => setPlacedOrder(null));
+  useRootBackGuard(
+    cart.length > 0 && !isCartOpen && !popupItem && !editingCartEntry && !placedOrder,
+    () => showToast("Tekan kembali sekali lagi untuk keluar", "info")
+  );
+
+  // Restore saved cart from sessionStorage (survives accidental reload / switching apps)
+  useEffect(() => {
+    if (!cartStorageKey) return;
+    try {
+      const raw = sessionStorage.getItem(cartStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as CartEntry[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setCart(parsed);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    } finally {
+      setCartHydrated(true);
+    }
+  }, [cartStorageKey]);
+
+  // Persist cart changes to sessionStorage
+  useEffect(() => {
+    if (!cartStorageKey || !cartHydrated) return;
+    try {
+      if (cart.length === 0) sessionStorage.removeItem(cartStorageKey);
+      else sessionStorage.setItem(cartStorageKey, JSON.stringify(cart));
+    } catch {
+      // ignore storage errors
+    }
+  }, [cartStorageKey, cart, cartHydrated]);
 
   // Clear stale checkout error when cart changes
   useEffect(() => {
@@ -198,15 +277,25 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
   // Fetch menu + silent ingredient stock requirements for live shared-ingredient protection
   const fetchMenu = useCallback(async (branch: string, silent = false) => {
     if (!branch) return;
-    if (!silent) setIsLoading(true);
+    const cached = !silent ? readCachedPublicMenu(branch) : null;
+    if (cached) {
+      setMenuItems(cached);
+      setIsLoading(false);
+    } else if (!silent) {
+      setIsLoading(true);
+    }
     setErrorMsg(null);
     const { data, error } = await supabase.rpc("get_public_menu", {
       p_branch_name: branch,
     });
     if (error) {
-      if (!silent) setErrorMsg("Menu gagal dimuat. Periksa koneksi internet Anda.");
-    } else {
-      setMenuItems((data || []) as MenuItem[]);
+      if (!silent && !cached) {
+        setErrorMsg("Menu gagal dimuat. Periksa koneksi internet Anda.");
+      }
+    } else if (data) {
+      const list = data as MenuItem[];
+      setMenuItems(list);
+      writeCachedPublicMenu(branch, list);
     }
     if (!silent) setIsLoading(false);
   }, []);
@@ -618,7 +707,7 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
       {/* Header with Official Rawon Medhok TM Banner as Background */}
       <header className="relative bg-black text-white sticky top-0 z-20 shadow-md overflow-hidden">
         <img
-          src="/menu/banner.jpg"
+          src="/menu/banner.webp"
           alt=""
           aria-hidden="true"
           className="absolute inset-0 w-full h-full object-contain object-center opacity-35 pointer-events-none select-none"

@@ -101,7 +101,7 @@ export default function MenuManagerTab({ branches, branchFilter }: MenuManagerTa
       });
   }, [categories, items]);
 
-  const { primaryItems, variantsByParent, parentByVariantId } = useMemo(
+  const { primaryItems, variantsByParent } = useMemo(
     () => groupMenuWithVariants(items),
     [items]
   );

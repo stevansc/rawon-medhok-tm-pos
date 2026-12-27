@@ -11,3 +11,4 @@ __pycache__/
 fix_db.py
 implementation_plan.md
 picture/
+venv/

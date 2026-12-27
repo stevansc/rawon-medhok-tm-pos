@@ -28,27 +28,3 @@ export function setAdminCache<T>(key: string, data: T): void {
     // ignore quota errors
   }
 }
-
-export function invalidateAdminCache(prefix?: string): void {
-  if (!prefix) {
-    memoryCache.clear();
-    try {
-      Object.keys(sessionStorage)
-        .filter((k) => k.startsWith("rtm_cache_"))
-        .forEach((k) => sessionStorage.removeItem(k));
-    } catch {
-      // ignore
-    }
-    return;
-  }
-  for (const k of Array.from(memoryCache.keys())) {
-    if (k.startsWith(prefix)) memoryCache.delete(k);
-  }
-  try {
-    Object.keys(sessionStorage)
-      .filter((k) => k.startsWith(`rtm_cache_${prefix}`))
-      .forEach((k) => sessionStorage.removeItem(k));
-  } catch {
-    // ignore
-  }
-}

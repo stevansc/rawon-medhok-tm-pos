@@ -26,6 +26,7 @@ import {
 } from "../utils/stock";
 import ItemCustomizeModal from "./ItemCustomizeModal";
 import { useToast } from "./ToastProvider";
+import { useModalBackButton } from "../hooks/useModalBackButton";
 
 const CHANNELS: OrderType[] = ["dine-in", "takeaway", "GoFood", "GrabFood", "ShopeeFood"];
 
@@ -84,6 +85,13 @@ export default function OrderEntryPanel({
   const [pendingSubmitPay, setPendingSubmitPay] = useState<boolean | null>(null);
   const [customTableInput, setCustomTableInput] = useState("");
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  useModalBackButton(cartOpen, () => setCartOpen(false));
+  useModalBackButton(Boolean(popupItem), () => setPopupItem(null));
+  useModalBackButton(showTablePicker, () => {
+    setShowTablePicker(false);
+    setPendingSubmitPay(null);
+  });
 
   useEffect(() => {
     if (targetOrder?.table_number) {

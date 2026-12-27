@@ -6,10 +6,6 @@ export function formatRupiah(amount: number | null | undefined): string {
   return num < 0 ? `-Rp ${abs}` : `Rp ${abs}`;
 }
 
-export function formatNumber(amount: number | null | undefined): string {
-  return Math.round(Number(amount || 0)).toLocaleString("id-ID");
-}
-
 // Parse naive UTC timestamps (legacy orders.created_at) or ISO timestamptz safely
 export function parseUtcDate(dateStr: string | null | undefined): Date {
   if (!dateStr) return new Date();

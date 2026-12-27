@@ -219,16 +219,6 @@ export interface CashShift {
   status: "open" | "closed";
 }
 
-export interface Promotion {
-  id: number;
-  title: string;
-  description: string | null;
-  image_url: string | null;
-  branch_name: string | null;
-  is_active: boolean;
-  created_at: string;
-}
-
 export interface CartEntry {
   id: string;
   item: MenuItem;
@@ -317,4 +307,4 @@ export interface AdminAnalytics {
   };
 }
 
-export const FALLBACK_IMAGE_URL = "/menu/rawon-daging.jpg";
+export const FALLBACK_IMAGE_URL = "/menu/rawon-daging.webp";

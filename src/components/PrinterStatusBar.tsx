@@ -11,6 +11,7 @@ import {
   BleWriteMode,
 } from "../services/printer";
 import { useToast } from "./ToastProvider";
+import { extractErrorMessage } from "../utils/stock";
 
 interface PrinterStatusBarProps {
   showAutoKitchenToggle?: boolean;
@@ -35,7 +36,7 @@ export default function PrinterStatusBar({
       await connectPrinter();
       showToast("Printer berhasil terhubung!", "success");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Gagal menghubungkan printer", "error");
+      showToast(extractErrorMessage(err, "Gagal menghubungkan printer"), "error");
     } finally {
       setBusy(false);
     }
@@ -48,7 +49,7 @@ export default function PrinterStatusBar({
       if (ok) showToast("Printer tersambung kembali!", "success");
       else await connectPrinter();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Gagal menyambung ulang", "error");
+      showToast(extractErrorMessage(err, "Gagal menyambung ulang"), "error");
     } finally {
       setBusy(false);
     }
@@ -63,7 +64,7 @@ export default function PrinterStatusBar({
         "success"
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Tes cetak gagal", "error");
+      showToast(extractErrorMessage(err, "Tes cetak gagal"), "error");
     } finally {
       setBusy(false);
     }

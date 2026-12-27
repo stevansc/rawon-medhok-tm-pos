@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "../lib/supabase";
 import { Order } from "../types/pos";
 import { getTodayWIBStartUtcIso } from "../utils/format";
+import { extractErrorMessage } from "../utils/stock";
 
 function playChime() {
   try {
@@ -121,7 +122,7 @@ export function useRealtimeOrders({
 
       setOrders(list);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Gagal memuat pesanan.");
+      setError(extractErrorMessage(err, "Gagal memuat pesanan."));
     } finally {
       setIsLoading(false);
     }
@@ -154,15 +155,6 @@ export function useRealtimeOrders({
           schema: "public",
           table: "orders",
           filter: `branch_name=eq.${branchName}`,
-        },
-        scheduleRefresh
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "order_items",
         },
         scheduleRefresh
       )

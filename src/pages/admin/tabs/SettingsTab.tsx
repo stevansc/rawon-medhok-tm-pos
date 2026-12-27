@@ -4,6 +4,7 @@ import { supabase, invokeStaffAuth } from "../../../lib/supabase";
 import { Branch, ManagedStaffUser, UserRole } from "../../../types/pos";
 import { formatBranchName, getRoleLabel } from "../../../utils/format";
 import { useToast } from "../../../components/ToastProvider";
+import { extractErrorMessage } from "../../../utils/stock";
 
 interface SettingsTabProps {
   branches: Branch[];
@@ -44,7 +45,7 @@ export default function SettingsTab({ branches, onBranchesChanged }: SettingsTab
       const res = await invokeStaffAuth<{ users: ManagedStaffUser[] }>({ action: "list_users" });
       setUsers(res.users || []);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Gagal memuat daftar staf", "error");
+      showToast(extractErrorMessage(err, "Gagal memuat daftar staf"), "error");
     } finally {
       setLoadingUsers(false);
     }
@@ -99,7 +100,7 @@ export default function SettingsTab({ branches, onBranchesChanged }: SettingsTab
       setNewPassword("");
       loadUsers();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Gagal membuat akun", "error");
+      showToast(extractErrorMessage(err, "Gagal membuat akun"), "error");
     }
   };
 

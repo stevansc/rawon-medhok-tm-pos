@@ -18,7 +18,7 @@ export default defineConfig({
         runtimeCaching: [
           {
             urlPattern: /^\/menu\/.*\.(jpg|jpeg|png|webp)$/i,
-            handler: 'CacheFirst',
+            handler: 'StaleWhileRevalidate',
             options: {
               cacheName: 'rawon-menu-images',
               expiration: {

@@ -164,7 +164,7 @@ export default function EmployeePage({ branchParam }: EmployeePageProps) {
       showToast("Tiket dapur dikirim ke printer!", "success");
       refresh();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Gagal mencetak tiket", "error");
+      showToast(extractErrorMessage(err, "Gagal mencetak tiket"), "error");
     }
   };
 
