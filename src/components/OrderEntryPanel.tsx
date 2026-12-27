@@ -1,5 +1,16 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { Search, ShoppingBag, Plus, Minus, Trash2, X, CheckCircle2, Info, Grid3X3 } from "lucide-react";
+import {
+  Search,
+  ShoppingBag,
+  Plus,
+  Minus,
+  Trash2,
+  X,
+  CheckCircle2,
+  Info,
+  Grid3X3,
+  AlertCircle,
+} from "lucide-react";
 import { CartEntry, MenuItem, Order, OrderType, ServiceMode, FALLBACK_IMAGE_URL } from "../types/pos";
 import {
   buildSpecialNotes,
@@ -7,7 +18,14 @@ import {
   getChannelLabel,
   getChannelPrice,
 } from "../utils/format";
+import {
+  getCartStockIssues,
+  getMaxAdditionalQty,
+  getMaxTotalQtyForItem,
+  groupMenuWithVariants,
+} from "../utils/stock";
 import ItemCustomizeModal from "./ItemCustomizeModal";
+import { useToast } from "./ToastProvider";
 
 const CHANNELS: OrderType[] = ["dine-in", "takeaway", "GoFood", "GrabFood", "ShopeeFood"];
 
@@ -28,7 +46,7 @@ interface OrderEntryPanelProps {
     targetOrderId: number | null;
     payImmediately: boolean;
     items: Array<{ menu_item_id: number; quantity: number; special_notes: string }>;
-  }) => Promise<void>;
+  }) => Promise<boolean>;
 }
 
 export default function OrderEntryPanel({
@@ -41,6 +59,7 @@ export default function OrderEntryPanel({
   isSubmitting,
   onSubmit,
 }: OrderEntryPanelProps) {
+  const { showToast } = useToast();
   const [orderType, setOrderType] = useState<OrderType>(
     (targetOrder?.order_type as OrderType) || "dine-in"
   );
@@ -64,6 +83,7 @@ export default function OrderEntryPanel({
   const [showTablePicker, setShowTablePicker] = useState(false);
   const [pendingSubmitPay, setPendingSubmitPay] = useState<boolean | null>(null);
   const [customTableInput, setCustomTableInput] = useState("");
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     if (targetOrder?.table_number) {
@@ -75,31 +95,46 @@ export default function OrderEntryPanel({
     }
   }, [targetOrder?.id, targetOrder?.table_number, initialTable]);
 
+  // Clear stale submit error whenever cart changes
+  useEffect(() => {
+    if (submitError) setSubmitError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cart]);
+
   const effectiveOrderType: OrderType = targetOrder
     ? (targetOrder.order_type as OrderType)
     : orderType;
 
+  const { primaryItems, variantsByParent, parentByVariantId } = useMemo(
+    () => groupMenuWithVariants(menuItems.filter((m) => m.category !== "Deleted")),
+    [menuItems]
+  );
+
   const categories = useMemo(() => {
     const set = new Set<string>();
-    menuItems.forEach((m) => {
+    primaryItems.forEach((m) => {
       if (m.category && m.category !== "Deleted" && m.category.toLowerCase() !== "master") {
         set.add(m.category);
       }
     });
     return ["all", ...Array.from(set)];
-  }, [menuItems]);
+  }, [primaryItems]);
 
   const filteredMenu = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return menuItems.filter((m) => {
-      if (m.category === "Deleted") return false;
+    return primaryItems.filter((m) => {
       if (categoryFilter !== "all" && m.category !== categoryFilter) return false;
-      if (q && !m.name.toLowerCase().includes(q) && !(m.description || "").toLowerCase().includes(q)) {
-        return false;
+      if (q) {
+        const matchBase =
+          m.name.toLowerCase().includes(q) || (m.description || "").toLowerCase().includes(q);
+        const matchVar = (variantsByParent.get(m.id) || []).some((v) =>
+          v.name.toLowerCase().includes(q)
+        );
+        if (!matchBase && !matchVar) return false;
       }
       return true;
     });
-  }, [menuItems, categoryFilter, search]);
+  }, [primaryItems, variantsByParent, categoryFilter, search]);
 
   const matchingOpenBill = useMemo(() => {
     if (targetOrder) return targetOrder;
@@ -117,6 +152,11 @@ export default function OrderEntryPanel({
     );
   }, [targetOrder, effectiveOrderType, tableNumber, openOrders]);
 
+  const cartStockIssues = useMemo(
+    () => getCartStockIssues(menuItems, cart),
+    [menuItems, cart]
+  );
+
   const cartSubtotal = useMemo(
     () =>
       cart.reduce((sum, entry) => {
@@ -133,6 +173,21 @@ export default function OrderEntryPanel({
     selectedAddons: string[],
     notes: string
   ) => {
+    const maxAddable = getMaxAdditionalQty(item, menuItems, cart);
+    const maxTotal = getMaxTotalQtyForItem(item, menuItems, cart);
+    if (maxAddable <= 0) {
+      showToast(
+        maxTotal <= 0
+          ? `Stok ${item.name} sedang habis`
+          : `Maksimal ${maxTotal} porsi dapat dipesan`,
+        "warning"
+      );
+      return;
+    }
+    if (quantity > maxAddable) {
+      showToast(`Maksimal ${maxTotal} porsi dapat dipesan`, "warning");
+      return;
+    }
     setCart((prev) => {
       const key = JSON.stringify(selectedAddons.slice().sort()) + "|" + notes.trim();
       const idx = prev.findIndex(
@@ -159,6 +214,22 @@ export default function OrderEntryPanel({
   };
 
   const updateQty = (entryId: string, delta: number) => {
+    if (delta > 0) {
+      const target = cart.find((c) => c.id === entryId);
+      if (target) {
+        const maxAddable = getMaxAdditionalQty(target.item, menuItems, cart);
+        const maxTotal = getMaxTotalQtyForItem(target.item, menuItems, cart);
+        if (maxAddable <= 0) {
+          showToast(
+            maxTotal <= 0
+              ? `Stok ${target.item.name} sedang habis`
+              : `Maksimal ${maxTotal} porsi dapat dipesan`,
+            "warning"
+          );
+          return;
+        }
+      }
+    }
     setCart((prev) =>
       prev
         .map((c) => (c.id === entryId ? { ...c, quantity: c.quantity + delta } : c))
@@ -182,7 +253,16 @@ export default function OrderEntryPanel({
 
   const submitOrderWithTable = async (tNum: number, payImmediately: boolean) => {
     if (cart.length === 0) return;
-    await onSubmit({
+
+    // Client-side pre-check so staff gets instant highlight without round-trip
+    if (cartStockIssues.size > 0) {
+      const firstIssue = Array.from(cartStockIssues.values())[0];
+      setSubmitError(`Stok tidak mencukupi: ${firstIssue}. Kurangi item yang ditandai merah.`);
+      setCartOpen(true);
+      return;
+    }
+
+    const ok = await onSubmit({
       orderType: effectiveOrderType,
       serviceMode: payImmediately ? "counter" : serviceMode,
       tableNumber: tNum,
@@ -196,13 +276,21 @@ export default function OrderEntryPanel({
         special_notes: buildSpecialNotes(c.selectedAddons, c.notes),
       })),
     });
-    setCart([]);
-    setOrderNotes("");
-    if (!targetOrder) {
-      setCustomerName("");
-      setTableNumber("");
+
+    // ONLY clear cart when server explicitly succeeds!
+    if (ok) {
+      setCart([]);
+      setOrderNotes("");
+      setSubmitError(null);
+      if (!targetOrder) {
+        setCustomerName("");
+        setTableNumber("");
+      }
+      setCartOpen(false);
+    } else {
+      setSubmitError("Pesanan ditolak karena stok berubah atau kendala jaringan. Silakan cek item bertanda merah.");
+      setCartOpen(true);
     }
-    setCartOpen(false);
   };
 
   const handleSubmit = async (payImmediately: boolean) => {
@@ -231,6 +319,8 @@ export default function OrderEntryPanel({
       await submitOrderWithTable(num, pending);
     }
   };
+
+  const popupVariants = popupItem ? variantsByParent.get(popupItem.id) || [] : [];
 
   return (
     <div className="flex flex-col h-full bg-stone-50">
@@ -400,20 +490,27 @@ export default function OrderEntryPanel({
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
             {filteredMenu.map((item) => {
+              const variants = variantsByParent.get(item.id) || [];
+              const variantIds = new Set(variants.map((v) => v.id));
               const price = getChannelPrice(item, effectiveOrderType);
-              const outOfStock =
-                !item.is_available || (item.stock_count !== null && item.stock_count <= 0);
+              const maxAddBase = getMaxAdditionalQty(item, menuItems, cart);
+              const anyVariantAvailable = variants.some(
+                (v) => getMaxAdditionalQty(v, menuItems, cart) > 0
+              );
+              const outOfStock = !item.is_available && !anyVariantAvailable;
+              const exhaustedNow = maxAddBase <= 0 && !anyVariantAvailable;
               const inCartQty = cart
-                .filter((c) => c.item.id === item.id)
+                .filter((c) => c.item.id === item.id || variantIds.has(c.item.id))
                 .reduce((s, c) => s + c.quantity, 0);
+              const liveRem = maxAddBase < 999 ? maxAddBase : null;
 
               return (
                 <div
                   key={item.id}
-                  onClick={() => !outOfStock && setPopupItem(item)}
+                  onClick={() => !outOfStock && !exhaustedNow && setPopupItem(item)}
                   className={`relative bg-white rounded-2xl border text-left overflow-hidden flex flex-col transition ${
-                    outOfStock
-                      ? "opacity-55 border-stone-200"
+                    outOfStock || exhaustedNow
+                      ? "opacity-60 border-stone-200"
                       : inCartQty > 0
                       ? "border-orange-500 ring-2 ring-orange-500/20 shadow-sm cursor-pointer active:scale-[0.98]"
                       : "border-stone-200 hover:border-stone-300 shadow-xs cursor-pointer active:scale-[0.98]"
@@ -429,7 +526,7 @@ export default function OrderEntryPanel({
                       }}
                       className="w-full h-full object-cover"
                     />
-                    {outOfStock && (
+                    {(outOfStock || (exhaustedNow && inCartQty === 0)) && (
                       <div className="absolute inset-0 bg-black/55 flex items-center justify-center">
                         <span className="px-2 py-0.5 bg-red-600 text-white text-[10px] font-black rounded-md uppercase">
                           Habis
@@ -441,9 +538,14 @@ export default function OrderEntryPanel({
                         {inCartQty}
                       </span>
                     )}
-                    {item.stock_count !== null && item.stock_count > 0 && item.stock_count <= 5 && (
+                    {variants.length > 0 && !outOfStock && (
+                      <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 bg-stone-900/85 text-amber-300 text-[9px] font-extrabold rounded">
+                        + Jumbo
+                      </span>
+                    )}
+                    {liveRem !== null && liveRem > 0 && liveRem <= 5 && (
                       <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 bg-amber-500 text-white text-[10px] font-bold rounded-md">
-                        Sisa {item.stock_count}
+                        Sisa {liveRem}
                       </span>
                     )}
                   </div>
@@ -461,10 +563,27 @@ export default function OrderEntryPanel({
                           onClick={(e) => {
                             e.stopPropagation();
                             const hasAddons = Array.isArray(item.addons) && item.addons.length > 0;
-                            if (hasAddons) setPopupItem(item);
-                            else handleAddItem(item, 1, [], "");
+                            if (hasAddons || variants.length > 0) {
+                              if (exhaustedNow) {
+                                const maxTotal = getMaxTotalQtyForItem(item, menuItems, cart);
+                                showToast(
+                                  maxTotal <= 0
+                                    ? `Stok ${item.name} sedang habis`
+                                    : `Maksimal ${maxTotal} porsi dapat dipesan`,
+                                  "warning"
+                                );
+                                return;
+                              }
+                              setPopupItem(item);
+                            } else {
+                              handleAddItem(item, 1, [], "");
+                            }
                           }}
-                          className="w-7 h-7 rounded-full bg-orange-600 hover:bg-orange-700 text-white flex items-center justify-center shrink-0 active:scale-90 transition"
+                          className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition ${
+                            exhaustedNow
+                              ? "bg-stone-300 text-stone-500"
+                              : "bg-orange-600 hover:bg-orange-700 text-white active:scale-90"
+                          }`}
                           title="Tambah 1"
                         >
                           <Plus className="w-4 h-4" />
@@ -485,7 +604,11 @@ export default function OrderEntryPanel({
           <button
             type="button"
             onClick={() => setCartOpen(true)}
-            className="w-full bg-stone-900 hover:bg-stone-800 text-white rounded-2xl px-4 py-3.5 shadow-xl flex items-center justify-between active:scale-[0.98] transition"
+            className={`w-full rounded-2xl px-4 py-3.5 shadow-xl flex items-center justify-between active:scale-[0.98] transition text-white ${
+              cartStockIssues.size > 0
+                ? "bg-red-700 hover:bg-red-800"
+                : "bg-stone-900 hover:bg-stone-800"
+            }`}
           >
             <div className="flex items-center gap-2.5">
               <div className="bg-orange-600 w-8 h-8 rounded-xl flex items-center justify-center font-black text-sm">
@@ -495,12 +618,16 @@ export default function OrderEntryPanel({
                 <div className="text-xs font-bold leading-tight">
                   Lihat Keranjang ({getChannelLabel(effectiveOrderType)})
                 </div>
-                <div className="text-[11px] text-stone-400">
-                  {matchingOpenBill ? "Ditambahkan ke bill aktif" : "Siap dikirim"}
+                <div className="text-[11px] text-stone-300">
+                  {cartStockIssues.size > 0
+                    ? `${cartStockIssues.size} item melebihi stok`
+                    : matchingOpenBill
+                    ? "Ditambahkan ke bill aktif"
+                    : "Siap dikirim"}
                 </div>
               </div>
             </div>
-            <div className="font-black text-base text-orange-400">{formatRupiah(cartSubtotal)}</div>
+            <div className="font-black text-base text-orange-300">{formatRupiah(cartSubtotal)}</div>
           </button>
         </div>
       )}
@@ -522,24 +649,56 @@ export default function OrderEntryPanel({
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+              {submitError && (
+                <div className="flex items-start gap-2 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{submitError}</span>
+                </div>
+              )}
+
               {cart.map((entry) => {
                 const unitPrice = getChannelPrice(entry.item, effectiveOrderType);
                 const spec = buildSpecialNotes(entry.selectedAddons, entry.notes);
+                const issue = cartStockIssues.get(entry.id);
+                const maxAddMore = getMaxAdditionalQty(entry.item, menuItems, cart);
+                const maxTotal = getMaxTotalQtyForItem(entry.item, menuItems, cart);
+                const isVariant = parentByVariantId.has(entry.item.id);
                 return (
                   <div
                     key={entry.id}
-                    className="p-3 rounded-xl border border-stone-200 bg-stone-50 flex items-center gap-3"
+                    className={`p-3 rounded-xl border flex items-center gap-3 ${
+                      issue
+                        ? "bg-red-50 border-red-400"
+                        : "bg-stone-50 border-stone-200"
+                    }`}
                   >
                     <div className="flex-1 min-w-0">
-                      <div className="font-bold text-sm text-stone-900 truncate">
-                        {entry.item.name}
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-bold text-sm text-stone-900 truncate">
+                          {entry.item.name}
+                        </span>
+                        {isVariant && (
+                          <span className="px-1.5 py-0.5 rounded bg-orange-100 text-orange-700 text-[9px] font-black uppercase">
+                            {entry.item.variant_label || "Jumbo"}
+                          </span>
+                        )}
                       </div>
                       {spec && <div className="text-[11px] text-stone-500 mt-0.5">{spec}</div>}
+                      {issue ? (
+                        <div className="text-[11px] font-bold text-red-600 mt-0.5">{issue}</div>
+                      ) : (
+                        maxAddMore <= 0 &&
+                        maxTotal < 999 && (
+                          <div className="text-[10px] font-semibold text-amber-700 mt-0.5">
+                            Maksimal {maxTotal} porsi dapat dipesan
+                          </div>
+                        )
+                      )}
                       <div className="text-xs font-extrabold text-orange-600 mt-1">
                         {formatRupiah(unitPrice * entry.quantity)}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
                         onClick={() => updateQty(entry.id, -1)}
@@ -554,8 +713,9 @@ export default function OrderEntryPanel({
                       <span className="w-7 text-center font-black text-sm">{entry.quantity}</span>
                       <button
                         type="button"
+                        disabled={maxAddMore <= 0}
                         onClick={() => updateQty(entry.id, 1)}
-                        className="w-8 h-8 rounded-lg bg-white border border-stone-300 flex items-center justify-center"
+                        className="w-8 h-8 rounded-lg bg-white border border-stone-300 flex items-center justify-center disabled:opacity-35 disabled:cursor-not-allowed"
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
@@ -619,6 +779,9 @@ export default function OrderEntryPanel({
 
       <ItemCustomizeModal
         item={popupItem}
+        variants={popupVariants}
+        allMenuItems={menuItems}
+        cart={cart}
         orderType={effectiveOrderType}
         onClose={() => setPopupItem(null)}
         onConfirm={handleAddItem}

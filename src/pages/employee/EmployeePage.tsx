@@ -17,6 +17,7 @@ import { Branch, MenuItem, Order, OrderItem, OrderType, ServiceMode } from "../.
 import { useAuth, saveLastPortal } from "../../hooks/useAuth";
 import { useRealtimeOrders } from "../../hooks/useRealtimeOrders";
 import { usePrinter } from "../../hooks/usePrinter";
+import { extractErrorMessage } from "../../utils/stock";
 import {
   formatBranchName,
   getChannelBadgeClass,
@@ -203,8 +204,12 @@ export default function EmployeePage({ branchParam }: EmployeePageProps) {
           : `Pesanan #${res.daily_order_number} dikirim ke dapur!`,
         "success"
       );
+      return true;
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Gagal mengirim pesanan", "error");
+      const msg = extractErrorMessage(err, "Gagal mengirim pesanan");
+      showToast(msg, "error");
+      await loadMenu();
+      return false;
     } finally {
       setIsSubmitting(false);
     }

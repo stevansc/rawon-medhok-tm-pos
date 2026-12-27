@@ -65,6 +65,8 @@ export interface MenuItem {
   image_url: string | null;
   is_available: boolean;
   is_bestseller?: boolean;
+  parent_menu_id?: number | null;
+  variant_label?: string | null;
   branch_name: string;
   addons: string[] | null;
   sort_order: number;

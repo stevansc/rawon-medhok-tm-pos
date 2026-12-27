@@ -4,6 +4,7 @@ import { supabase } from "../../../lib/supabase";
 import { getAdminCache, setAdminCache } from "../../../lib/adminCache";
 import { Branch, Ingredient, MenuItem, RecipeIngredientRow, FALLBACK_IMAGE_URL } from "../../../types/pos";
 import { formatBranchName, formatRupiah } from "../../../utils/format";
+import { groupMenuWithVariants } from "../../../utils/stock";
 import { useToast } from "../../../components/ToastProvider";
 
 interface MenuManagerTabProps {
@@ -25,6 +26,8 @@ interface MenuDraft {
   image_url: string;
   is_available: boolean;
   is_bestseller: boolean;
+  parent_menu_id: number | null;
+  variant_label: string | null;
   addons: string[];
   ingredients: RecipeIngredientRow[];
 }
@@ -98,15 +101,28 @@ export default function MenuManagerTab({ branches, branchFilter }: MenuManagerTa
       });
   }, [categories, items]);
 
+  const { primaryItems, variantsByParent, parentByVariantId } = useMemo(
+    () => groupMenuWithVariants(items),
+    [items]
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return items.filter((m) => {
+    // Show linked Jumbo rows directly when user explicitly searches "jumbo"
+    const source = q.includes("jumbo") ? items : primaryItems;
+    return source.filter((m) => {
       if (catFilter === "bestseller" && !m.is_bestseller) return false;
       if (catFilter !== "all" && catFilter !== "bestseller" && m.category !== catFilter) return false;
-      if (q && !m.name.toLowerCase().includes(q)) return false;
+      if (q) {
+        const matchBase = m.name.toLowerCase().includes(q);
+        const matchVar = (variantsByParent.get(m.id) || []).some((v) =>
+          v.name.toLowerCase().includes(q)
+        );
+        if (!matchBase && !matchVar) return false;
+      }
       return true;
     });
-  }, [items, search, catFilter]);
+  }, [items, primaryItems, variantsByParent, search, catFilter]);
 
   const bestsellerCount = useMemo(
     () => items.filter((m) => Boolean(m.is_bestseller)).length,
@@ -167,6 +183,8 @@ export default function MenuManagerTab({ branches, branchFilter }: MenuManagerTa
         image_url: item.image_url || "",
         is_available: item.is_available,
         is_bestseller: Boolean(item.is_bestseller),
+        parent_menu_id: item.parent_menu_id ?? null,
+        variant_label: item.variant_label ?? null,
         addons: Array.isArray(item.addons) ? [...item.addons] : [],
         ingredients: Array.isArray(item.ingredients) ? item.ingredients.map((r) => ({ ...r })) : [],
       });
@@ -184,6 +202,8 @@ export default function MenuManagerTab({ branches, branchFilter }: MenuManagerTa
         image_url: "",
         is_available: true,
         is_bestseller: false,
+        parent_menu_id: null,
+        variant_label: null,
         addons: [],
         ingredients: [],
       });
@@ -231,6 +251,8 @@ export default function MenuManagerTab({ branches, branchFilter }: MenuManagerTa
         image_url: draft.image_url.trim() || null,
         is_available: draft.is_available,
         is_bestseller: draft.is_bestseller,
+        parent_menu_id: draft.parent_menu_id,
+        variant_label: draft.parent_menu_id ? (draft.variant_label || "Jumbo") : null,
         addons: draft.addons,
       };
 
@@ -423,6 +445,21 @@ export default function MenuManagerTab({ branches, branchFilter }: MenuManagerTa
                       {item.category} • {formatBranchName(item.branch_name)}
                       {item.stock_count !== null ? ` • Stok ${item.stock_count}` : ""}
                     </p>
+                    {(variantsByParent.get(item.id) || []).length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        {(variantsByParent.get(item.id) || []).map((v) => (
+                          <button
+                            key={v.id}
+                            type="button"
+                            onClick={() => openEditor(v)}
+                            className="px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[10px] font-bold transition"
+                            title={`Edit varian ${v.variant_label || "Jumbo"}`}
+                          >
+                            Varian: {v.variant_label || "Jumbo"} ({formatRupiah(v.price_normal)})
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex items-center justify-between mt-1.5">
@@ -470,6 +507,28 @@ export default function MenuManagerTab({ branches, branchFilter }: MenuManagerTa
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {/* Linked Variant Banner */}
+              {draft.parent_menu_id && (() => {
+                const parent = items.find((m) => m.id === draft.parent_menu_id);
+                return (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-amber-900">
+                      Varian {draft.variant_label || "Jumbo"} dari:{" "}
+                      <strong>{parent?.name || `#${draft.parent_menu_id}`}</strong>
+                    </span>
+                    {parent && (
+                      <button
+                        type="button"
+                        onClick={() => openEditor(parent)}
+                        className="font-bold text-orange-700 underline shrink-0"
+                      >
+                        ← Menu Utama
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* Basic Info */}
               <div className="space-y-3">
                 <p className="text-[11px] font-black text-stone-400 uppercase tracking-wider">1. Info Dasar</p>
@@ -739,6 +798,86 @@ export default function MenuManagerTab({ branches, branchFilter }: MenuManagerTa
                   </div>
                 )}
               </div>
+
+              {/* 5. Linked Variants (Jumbo) */}
+              {draft.id && !draft.parent_menu_id && (() => {
+                const linkedVariants = variantsByParent.get(draft.id) || [];
+                const parentItem = items.find((m) => m.id === draft.id);
+                return (
+                  <div className="space-y-2 pt-3 border-t border-stone-200">
+                    <div className="flex items-center justify-between">
+                      <p className="text-[11px] font-black text-stone-400 uppercase tracking-wider">
+                        5. Varian Upgrade (Jumbo)
+                      </p>
+                      {linkedVariants.length === 0 && parentItem && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraft({
+                              name: `${parentItem.name} Jumbo`,
+                              description: parentItem.description || "",
+                              category: parentItem.category,
+                              branch_name: parentItem.branch_name,
+                              cost: String(parentItem.cost ?? 0),
+                              price_normal: String(parentItem.price_normal ?? 0),
+                              price_gofood: parentItem.price_gofood != null ? String(parentItem.price_gofood) : "",
+                              price_grabfood: parentItem.price_grabfood != null ? String(parentItem.price_grabfood) : "",
+                              price_shopee: parentItem.price_shopee != null ? String(parentItem.price_shopee) : "",
+                              image_url: parentItem.image_url || "",
+                              is_available: true,
+                              is_bestseller: false,
+                              parent_menu_id: parentItem.id,
+                              variant_label: "Jumbo",
+                              addons: Array.isArray(parentItem.addons) ? [...parentItem.addons] : [],
+                              ingredients: Array.isArray(parentItem.ingredients)
+                                ? parentItem.ingredients.map((r) => ({ ...r }))
+                                : [],
+                            })
+                          }
+                          className="text-xs font-bold text-orange-600"
+                        >
+                          + Tambah Varian Jumbo
+                        </button>
+                      )}
+                    </div>
+                    {linkedVariants.length === 0 ? (
+                      <p className="text-xs text-stone-400 italic">
+                        Belum ada varian Jumbo. Klik "+ Tambah Varian Jumbo" untuk menggabungkan ukuran Jumbo ke menu ini.
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {linkedVariants.map((v) => (
+                          <div
+                            key={v.id}
+                            className="p-2.5 rounded-xl bg-amber-50/60 border border-amber-200 flex items-center gap-3"
+                          >
+                            <img
+                              src={v.image_url || FALLBACK_IMAGE_URL}
+                              alt={v.name}
+                              className="w-12 h-12 rounded-lg object-cover bg-stone-100 shrink-0"
+                            />
+                            <div className="flex-1 min-w-0">
+                              <div className="font-bold text-xs text-stone-900 truncate">
+                                {v.variant_label || "Jumbo"} • {v.name}
+                              </div>
+                              <div className="text-[11px] text-stone-600">
+                                {formatRupiah(v.price_normal)} • HPP {formatRupiah(v.cost || 0)}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => openEditor(v)}
+                              className="px-3 py-1.5 bg-stone-900 text-white rounded-lg text-[11px] font-bold shrink-0"
+                            >
+                              Edit {v.variant_label || "Jumbo"}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="p-4 border-t border-stone-200 bg-stone-50 flex items-center gap-3 pb-safe">

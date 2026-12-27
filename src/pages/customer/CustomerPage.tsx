@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Clock,
   Pencil,
+  AlertCircle,
 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { Branch, CartEntry, MenuItem, FALLBACK_IMAGE_URL } from "../../types/pos";
@@ -20,6 +21,13 @@ import {
   formatBranchName,
   formatRupiah,
 } from "../../utils/format";
+import {
+  extractErrorMessage,
+  getCartStockIssues,
+  getMaxAdditionalQty,
+  getMaxTotalQtyForItem,
+  groupMenuWithVariants,
+} from "../../utils/stock";
 import ItemCustomizeModal from "../../components/ItemCustomizeModal";
 import { useToast } from "../../components/ToastProvider";
 
@@ -85,6 +93,7 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
 
   const [cart, setCart] = useState<CartEntry[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
+  const [cartError, setCartError] = useState<string | null>(null);
   const [popupItem, setPopupItem] = useState<MenuItem | null>(null);
   const [editingCartEntry, setEditingCartEntry] = useState<CartEntry | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -96,6 +105,12 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
   const storageKey = selectedBranch
     ? `rawon_tm_order:${selectedBranch}:${orderType === "dine-in" ? tableNumber : "takeaway"}`
     : null;
+
+  // Clear stale checkout error when cart changes
+  useEffect(() => {
+    if (cartError) setCartError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cart]);
 
   // Load saved active order for this branch & table (if < 6h old)
   useEffect(() => {
@@ -122,7 +137,7 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
     }
   }, [storageKey]);
 
-  // Live ESB-Order status tracker (polls every 10s while customer has an active or displayed order)
+  // Live ESB-Order status tracker
   const trackedOrderId = placedOrder?.order_id ?? activeOrder?.order_id ?? null;
   useEffect(() => {
     if (!trackedOrderId) return;
@@ -180,20 +195,20 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
       });
   }, [branchParam]);
 
-  // Single fast RPC fetch per branch; all search/category filters run locally at 0ms
-  const fetchMenu = useCallback(async (branch: string) => {
+  // Fetch menu + silent ingredient stock requirements for live shared-ingredient protection
+  const fetchMenu = useCallback(async (branch: string, silent = false) => {
     if (!branch) return;
-    setIsLoading(true);
+    if (!silent) setIsLoading(true);
     setErrorMsg(null);
     const { data, error } = await supabase.rpc("get_public_menu", {
       p_branch_name: branch,
     });
     if (error) {
-      setErrorMsg("Menu gagal dimuat. Periksa koneksi internet Anda.");
+      if (!silent) setErrorMsg("Menu gagal dimuat. Periksa koneksi internet Anda.");
     } else {
       setMenuItems((data || []) as MenuItem[]);
     }
-    setIsLoading(false);
+    if (!silent) setIsLoading(false);
   }, []);
 
   useEffect(() => {
@@ -217,10 +232,16 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
     [menuItems]
   );
 
+  // Collapse linked Jumbo variants under their parent Regular card
+  const { primaryItems, variantsByParent, parentByVariantId } = useMemo(
+    () => groupMenuWithVariants(publicMenuItems),
+    [publicMenuItems]
+  );
+
   const categories = useMemo(() => {
     const order = ["Makanan", "Makanan Pelengkap", "Minuman"];
     const set = new Set<string>();
-    publicMenuItems.forEach((m) => {
+    primaryItems.forEach((m) => {
       if (m.category && m.category.toLowerCase() !== "master") set.add(m.category);
     });
     const sorted = Array.from(set).sort((a, b) => {
@@ -232,22 +253,24 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
       return a.localeCompare(b);
     });
     return ["all", ...sorted];
-  }, [publicMenuItems]);
+  }, [primaryItems]);
 
   const filteredMenu = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return publicMenuItems.filter((m) => {
+    return primaryItems.filter((m) => {
       if (categoryFilter !== "all" && m.category !== categoryFilter) return false;
-      if (
-        q &&
-        !m.name.toLowerCase().includes(q) &&
-        !(m.description || "").toLowerCase().includes(q)
-      ) {
-        return false;
+      if (q) {
+        const matchBase =
+          m.name.toLowerCase().includes(q) ||
+          (m.description || "").toLowerCase().includes(q);
+        const matchVar = (variantsByParent.get(m.id) || []).some((v) =>
+          v.name.toLowerCase().includes(q)
+        );
+        if (!matchBase && !matchVar) return false;
       }
       return true;
     });
-  }, [publicMenuItems, categoryFilter, search]);
+  }, [primaryItems, variantsByParent, categoryFilter, search]);
 
   const groupedSections = useMemo(() => {
     if (categoryFilter !== "all" || search.trim()) return null;
@@ -263,6 +286,11 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
       .map((c) => ({ category: c, items: map.get(c)! }));
   }, [categoryFilter, search, filteredMenu, categories]);
 
+  const cartStockIssues = useMemo(
+    () => getCartStockIssues(publicMenuItems, cart),
+    [publicMenuItems, cart]
+  );
+
   const cartCount = useMemo(() => cart.reduce((s, c) => s + c.quantity, 0), [cart]);
   const cartSubtotal = useMemo(
     () => cart.reduce((s, c) => s + Number(c.item.price_normal || 0) * c.quantity, 0),
@@ -277,6 +305,21 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
     selectedAddons: string[],
     notes: string
   ) => {
+    const maxAddable = getMaxAdditionalQty(item, publicMenuItems, cart);
+    const maxTotal = getMaxTotalQtyForItem(item, publicMenuItems, cart);
+    if (maxAddable <= 0) {
+      showToast(
+        maxTotal <= 0
+          ? `Stok ${item.name} sedang habis`
+          : `Maksimal ${maxTotal} porsi dapat dipesan`,
+        "warning"
+      );
+      return;
+    }
+    if (quantity > maxAddable) {
+      showToast(`Maksimal ${maxTotal} porsi dapat dipesan`, "warning");
+      return;
+    }
     setCart((prev) => {
       const sig = JSON.stringify(selectedAddons.slice().sort()) + "|" + notes.trim();
       const idx = prev.findIndex(
@@ -305,6 +348,7 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
 
   const handleUpdateCartEntry = (
     entryId: string,
+    updatedItem: MenuItem,
     quantity: number,
     selectedAddons: string[],
     notes: string
@@ -312,7 +356,7 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
     setCart((prev) =>
       prev.map((c) =>
         c.id === entryId
-          ? { ...c, quantity, selectedAddons, notes: notes.trim() }
+          ? { ...c, item: updatedItem, quantity, selectedAddons, notes: notes.trim() }
           : c
       )
     );
@@ -320,6 +364,22 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
   };
 
   const updateQty = (id: string, delta: number) => {
+    if (delta > 0) {
+      const entry = cart.find((c) => c.id === id);
+      if (entry) {
+        const maxAddable = getMaxAdditionalQty(entry.item, publicMenuItems, cart);
+        const maxTotal = getMaxTotalQtyForItem(entry.item, publicMenuItems, cart);
+        if (maxAddable <= 0) {
+          showToast(
+            maxTotal <= 0
+              ? `Stok ${entry.item.name} sedang habis`
+              : `Maksimal ${maxTotal} porsi dapat dipesan`,
+            "warning"
+          );
+          return;
+        }
+      }
+    }
     setCart((prev) =>
       prev
         .map((c) => (c.id === id ? { ...c, quantity: c.quantity + delta } : c))
@@ -330,7 +390,14 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
   const handlePlaceOrder = async () => {
     if (cart.length === 0) return;
 
+    if (cartStockIssues.size > 0) {
+      const firstIssue = Array.from(cartStockIssues.values())[0];
+      setCartError(`Stok tidak mencukupi: ${firstIssue}. Silakan sesuaikan item bertanda merah.`);
+      return;
+    }
+
     setIsSubmitting(true);
+    setCartError(null);
     try {
       const { data, error } = await supabase.rpc("create_or_append_order", {
         p_branch_name: selectedBranch,
@@ -364,26 +431,37 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
       }
       setCart([]);
       setIsCartOpen(false);
+      fetchMenu(selectedBranch, true);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Gagal mengirim pesanan", "error");
+      // NEVER wipe cart on error — keep items open & refresh live stock!
+      const msg = extractErrorMessage(err, "Gagal mengirim pesanan. Silakan coba lagi.");
+      setCartError(msg);
+      showToast(msg, "error");
+      fetchMenu(selectedBranch, true);
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const renderMenuCard = (item: MenuItem) => {
-    const outOfStock =
-      !item.is_available || (item.stock_count !== null && item.stock_count <= 0);
+    const variants = variantsByParent.get(item.id) || [];
+    const variantIds = new Set(variants.map((v) => v.id));
+    const maxAddBase = getMaxAdditionalQty(item, publicMenuItems, cart);
+    const anyVariantAvail = variants.some(
+      (v) => getMaxAdditionalQty(v, publicMenuItems, cart) > 0
+    );
+    const outOfStock = !item.is_available && !anyVariantAvail;
+    const exhaustedNow = maxAddBase <= 0 && !anyVariantAvail;
     const qtyInCart = cart
-      .filter((c) => c.item.id === item.id)
+      .filter((c) => c.item.id === item.id || variantIds.has(c.item.id))
       .reduce((s, c) => s + c.quantity, 0);
 
     return (
       <div
         key={item.id}
-        onClick={() => !outOfStock && setPopupItem(item)}
+        onClick={() => !outOfStock && !exhaustedNow && setPopupItem(item)}
         className={`bg-white rounded-2xl border overflow-hidden flex flex-col transition ${
-          outOfStock
+          outOfStock || (exhaustedNow && qtyInCart === 0)
             ? "opacity-55 border-stone-200"
             : qtyInCart > 0
             ? "border-orange-500 ring-2 ring-orange-500/20 shadow-sm cursor-pointer active:scale-[0.98]"
@@ -405,7 +483,12 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
               Terlaris
             </span>
           )}
-          {outOfStock && (
+          {variants.length > 0 && !outOfStock && (
+            <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 bg-stone-900/85 text-amber-300 text-[9px] font-extrabold rounded shadow-xs">
+              + Jumbo
+            </span>
+          )}
+          {(outOfStock || (exhaustedNow && qtyInCart === 0)) && (
             <div className="absolute inset-0 bg-black/55 flex items-center justify-center">
               <span className="px-2.5 py-1 bg-red-600 text-white text-[10px] font-black rounded-lg uppercase">
                 Habis
@@ -439,10 +522,27 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
                 onClick={(e) => {
                   e.stopPropagation();
                   const hasAddons = Array.isArray(item.addons) && item.addons.length > 0;
-                  if (hasAddons) setPopupItem(item);
-                  else handleAddToCart(item, 1, [], "");
+                  if (hasAddons || variants.length > 0) {
+                    if (exhaustedNow) {
+                      const maxTotal = getMaxTotalQtyForItem(item, publicMenuItems, cart);
+                      showToast(
+                        maxTotal <= 0
+                          ? `Stok ${item.name} sedang habis`
+                          : `Maksimal ${maxTotal} porsi dapat dipesan`,
+                        "warning"
+                      );
+                      return;
+                    }
+                    setPopupItem(item);
+                  } else {
+                    handleAddToCart(item, 1, [], "");
+                  }
                 }}
-                className="w-8 h-8 rounded-full bg-orange-600 hover:bg-orange-700 text-white flex items-center justify-center shadow-xs active:scale-90 transition shrink-0"
+                className={`w-8 h-8 rounded-full flex items-center justify-center shadow-xs transition shrink-0 ${
+                  exhaustedNow
+                    ? "bg-stone-300 text-stone-500"
+                    : "bg-orange-600 hover:bg-orange-700 text-white active:scale-90"
+                }`}
                 title="Tambah 1"
               >
                 <Plus className="w-4 h-4" />
@@ -506,6 +606,12 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
   }
 
   const activeStatusMeta = activeOrder ? getStatusMeta(liveStatus) : null;
+  const popupVariants = popupItem ? variantsByParent.get(popupItem.id) || [] : [];
+
+  const editBaseItem = editingCartEntry
+    ? parentByVariantId.get(editingCartEntry.item.id) || editingCartEntry.item
+    : null;
+  const editVariants = editBaseItem ? variantsByParent.get(editBaseItem.id) || [] : [];
 
   return (
     <div className="min-h-screen bg-stone-50 pb-28">
@@ -681,13 +787,24 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
         <div className="fixed bottom-4 left-4 right-4 z-30 max-w-lg mx-auto pb-safe">
           <button
             onClick={() => setIsCartOpen(true)}
-            className="w-full bg-orange-600 hover:bg-orange-700 text-white rounded-2xl px-4 py-3.5 shadow-xl flex items-center justify-between active:scale-[0.98] transition"
+            className={`w-full text-white rounded-2xl px-4 py-3.5 shadow-xl flex items-center justify-between active:scale-[0.98] transition ${
+              cartStockIssues.size > 0
+                ? "bg-red-600 hover:bg-red-700"
+                : "bg-orange-600 hover:bg-orange-700"
+            }`}
           >
             <div className="flex items-center gap-2.5">
               <div className="bg-white/20 w-8 h-8 rounded-xl flex items-center justify-center font-black text-sm">
                 {cartCount}
               </div>
-              <span className="font-bold text-sm">Lihat Pesanan</span>
+              <div className="text-left">
+                <span className="font-bold text-sm block leading-tight">Lihat Pesanan</span>
+                {cartStockIssues.size > 0 && (
+                  <span className="text-[10px] text-red-100 font-semibold">
+                    {cartStockIssues.size} menu melebihi stok
+                  </span>
+                )}
+              </div>
             </div>
             <span className="font-black text-base">{formatRupiah(estTotal)}</span>
           </button>
@@ -724,16 +841,48 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
                 )}
               </div>
 
+              {cartError && (
+                <div className="flex items-start gap-2 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{cartError}</span>
+                </div>
+              )}
+
               {cart.map((entry) => {
                 const spec = buildSpecialNotes(entry.selectedAddons, entry.notes);
+                const issue = cartStockIssues.get(entry.id);
+                const maxAddMore = getMaxAdditionalQty(entry.item, publicMenuItems, cart);
+                const maxTotal = getMaxTotalQtyForItem(entry.item, publicMenuItems, cart);
+                const isVariant = parentByVariantId.has(entry.item.id);
                 return (
                   <div
                     key={entry.id}
-                    className="p-3 bg-stone-50 rounded-xl border border-stone-200 flex items-center gap-3"
+                    className={`p-3 rounded-xl border flex items-center gap-3 ${
+                      issue
+                        ? "bg-red-50 border-red-400"
+                        : "bg-stone-50 border-stone-200"
+                    }`}
                   >
                     <div className="flex-1 min-w-0">
-                      <div className="font-bold text-sm text-stone-900">{entry.item.name}</div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-bold text-sm text-stone-900">{entry.item.name}</span>
+                        {isVariant && (
+                          <span className="px-1.5 py-0.5 rounded bg-orange-100 text-orange-700 text-[9px] font-black uppercase">
+                            {entry.item.variant_label || "Jumbo"}
+                          </span>
+                        )}
+                      </div>
                       {spec && <div className="text-[11px] text-stone-500 mt-0.5">{spec}</div>}
+                      {issue ? (
+                        <div className="text-[11px] font-bold text-red-600 mt-0.5">{issue}</div>
+                      ) : (
+                        maxAddMore <= 0 &&
+                        maxTotal < 999 && (
+                          <div className="text-[10px] font-semibold text-amber-700 mt-0.5">
+                            Maksimal {maxTotal} porsi dapat dipesan
+                          </div>
+                        )
+                      )}
                       <div className="flex items-center gap-3 mt-1">
                         <span className="text-xs font-black text-orange-600">
                           {formatRupiah(entry.item.price_normal * entry.quantity)}
@@ -761,8 +910,9 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
                       </button>
                       <span className="w-7 text-center font-black text-sm">{entry.quantity}</span>
                       <button
+                        disabled={maxAddMore <= 0}
                         onClick={() => updateQty(entry.id, 1)}
-                        className="w-8 h-8 bg-white border border-stone-300 rounded-lg flex items-center justify-center"
+                        className="w-8 h-8 bg-white border border-stone-300 rounded-lg flex items-center justify-center disabled:opacity-35 disabled:cursor-not-allowed"
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>
@@ -827,18 +977,26 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
         </div>
       )}
 
-      {/* Add Item Customize Modal (showStock hidden from customers) */}
+      {/* Add Item Customize Modal (with live Jumbo photo swap & hidden stock badge) */}
       <ItemCustomizeModal
         item={popupItem}
+        variants={popupVariants}
+        allMenuItems={publicMenuItems}
+        cart={cart}
         orderType={orderType}
         showStock={false}
         onClose={() => setPopupItem(null)}
         onConfirm={handleAddToCart}
       />
 
-      {/* Edit Cart Entry Modal */}
+      {/* Edit Cart Entry Modal (allows switching Regular ↔ Jumbo when editing) */}
       <ItemCustomizeModal
-        item={editingCartEntry?.item || null}
+        item={editBaseItem}
+        variants={editVariants}
+        initialSelectedMenuId={editingCartEntry?.item.id}
+        allMenuItems={publicMenuItems}
+        cart={cart}
+        editingCartEntryId={editingCartEntry?.id}
         orderType={orderType}
         showStock={false}
         initialQty={editingCartEntry?.quantity}
@@ -846,9 +1004,9 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
         initialNotes={editingCartEntry?.notes}
         confirmLabel="Simpan"
         onClose={() => setEditingCartEntry(null)}
-        onConfirm={(_item, q, sel, n) => {
+        onConfirm={(updatedItem, q, sel, n) => {
           if (editingCartEntry) {
-            handleUpdateCartEntry(editingCartEntry.id, q, sel, n);
+            handleUpdateCartEntry(editingCartEntry.id, updatedItem, q, sel, n);
           }
         }}
       />

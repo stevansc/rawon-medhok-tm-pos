@@ -663,7 +663,7 @@ export function buildOrderReceiptBytes(
     ...(branch?.phone ? [enc(`Telp: ${cleanAscii(branch.phone)}\n`)] : []),
     sep("="),
     cmdBold(true),
-    enc(mode === "bill" ? "TAGIHAN (BELUM LUNAS)\n" : "STRUK PEMBAYARAN (LUNAS)\n"),
+    enc(mode === "bill" ? "TAGIHAN\n" : "STRUK PEMBAYARAN (LUNAS)\n"),
     cmdBold(false),
     sep("-"),
     cmdAlign("left"),
@@ -682,11 +682,9 @@ export function buildOrderReceiptBytes(
       const effQty = it.quantity - (it.refunded_qty || 0);
       const lineTotal = effQty * Number(it.unit_price || 0);
       const name = cleanAscii(it.menu_item?.name || "Menu");
-      const out = [enc(linePair(`${effQty}x ${name}`, Math.round(lineTotal).toLocaleString("id-ID")))];
-      if (it.special_notes) {
-        out.push(enc(`   (${cleanAscii(it.special_notes)})\n`));
-      }
-      return out;
+      // Free personalizations (Kecambah, Sambal, free text) stay on Kitchen Ticket only;
+      // paid upgrades like Jumbo already appear in the item name.
+      return [enc(linePair(`${effQty}x ${name}`, Math.round(lineTotal).toLocaleString("id-ID")))];
     }),
     sep("-"),
     enc(linePair("SUBTOTAL", rp(subtotal))),

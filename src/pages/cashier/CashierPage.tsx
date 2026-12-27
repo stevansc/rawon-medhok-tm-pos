@@ -38,6 +38,7 @@ import {
 import { useAuth, saveLastPortal } from "../../hooks/useAuth";
 import { useRealtimeOrders, ORDER_SELECT } from "../../hooks/useRealtimeOrders";
 import { usePrinter } from "../../hooks/usePrinter";
+import { extractErrorMessage } from "../../utils/stock";
 import {
   formatBranchName,
   formatDateTimeWIB,
@@ -327,8 +328,12 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
         setActiveTab("bills");
         setSelectedOrderId(res.order_id);
       }
+      return true;
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Gagal menyimpan pesanan", "error");
+      const msg = extractErrorMessage(err, "Gagal menyimpan pesanan");
+      showToast(msg, "error");
+      await loadMenu();
+      return false;
     } finally {
       setIsSubmittingOrder(false);
     }
