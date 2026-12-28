@@ -36,7 +36,7 @@ export const ORDER_SELECT = `
     id, order_id, menu_item_id, quantity, special_notes, status,
     unit_price, unit_cost, batch_number, added_at, added_by,
     void_reason, voided_by, voided_at, refunded_qty, kitchen_printed,
-    menu_item:menu_items ( id, name, category, price_normal )
+    menu_item:menu_items ( id, name, category, price_normal, sort_order )
   )
 `;
 

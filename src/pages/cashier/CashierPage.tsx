@@ -50,6 +50,7 @@ import {
   getPaymentLabel,
   getStatusLabel,
   getTimeElapsedID,
+  sortOrderItemsByMenu,
 } from "../../utils/format";
 import {
   printKitchenTicket,
@@ -1161,7 +1162,7 @@ export default function CashierPage({ branchParam }: CashierPageProps) {
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-2">
-              {selectedOrder.items.map((it) => {
+              {sortOrderItemsByMenu(selectedOrder.items || []).map((it) => {
                 const isVoided = ["voided", "declined"].includes(it.status || "");
                 const isPaid = ["completed", "discounted"].includes(selectedOrder.status);
                 const remaining = Math.max(0, it.quantity - (it.refunded_qty || 0));

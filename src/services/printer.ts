@@ -16,6 +16,7 @@ import {
   getChannelLabel,
   getOrderFinalTotal,
   getPaymentLabel,
+  sortOrderItemsByMenu,
 } from "../utils/format";
 
 export type PrinterMode = "ble" | "rawbt";
@@ -610,7 +611,7 @@ export function buildKitchenTicketBytes(
     enc(linePair("PELANGGAN", (order.customer_name || "UMUM").toUpperCase())),
     enc(linePair("JAM", formatTimeWIB(isAddition ? new Date().toISOString() : order.created_at))),
     sep("-"),
-    ...itemsToPrint.flatMap((it) => {
+    ...sortOrderItemsByMenu(itemsToPrint).flatMap((it) => {
       const name = cleanAscii(it.menu_item?.name || "Menu");
       const out: Uint8Array[] = [
         cmdBold(true),
@@ -639,8 +640,10 @@ export function buildOrderReceiptBytes(
   cashierName?: string
 ): Uint8Array {
   const orderNum = order.daily_order_number || order.id;
-  const activeItems = (order.items || []).filter(
-    (it) => !["voided", "declined"].includes(it.status || "") && it.quantity - (it.refunded_qty || 0) > 0
+  const activeItems = sortOrderItemsByMenu(
+    (order.items || []).filter(
+      (it) => !["voided", "declined"].includes(it.status || "") && it.quantity - (it.refunded_qty || 0) > 0
+    )
   );
   const subtotal = activeItems.reduce(
     (s, it) => s + (it.quantity - (it.refunded_qty || 0)) * Number(it.unit_price || 0),

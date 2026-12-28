@@ -101,6 +101,7 @@ export interface OrderItem {
     name: string;
     category: string;
     price_normal: number;
+    sort_order?: number | null;
   } | null;
 }
 

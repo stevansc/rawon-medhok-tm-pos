@@ -176,3 +176,66 @@ export function getEventLabel(eventType: string): string {
       return eventType;
   }
 }
+
+const MENU_CATEGORY_RANK: Record<string, number> = {
+  makanan: 0,
+  "makanan pelengkap": 1,
+  minuman: 2,
+  "konsumsi staf": 3,
+};
+
+function compareMenuMeta(
+  a: { category?: string | null; sort_order?: number | null; id?: number; name?: string | null },
+  b: { category?: string | null; sort_order?: number | null; id?: number; name?: string | null }
+): number {
+  const catA = MENU_CATEGORY_RANK[(a.category || "").trim().toLowerCase()] ?? 99;
+  const catB = MENU_CATEGORY_RANK[(b.category || "").trim().toLowerCase()] ?? 99;
+  if (catA !== catB) return catA - catB;
+
+  const soA = a.sort_order ?? 999999;
+  const soB = b.sort_order ?? 999999;
+  if (soA !== soB) return soA - soB;
+
+  const idA = a.id ?? 0;
+  const idB = b.id ?? 0;
+  if (idA !== idB) return idA - idB;
+
+  return (a.name || "").localeCompare(b.name || "");
+}
+
+export function sortOrderItemsByMenu<
+  T extends {
+    menu_item_id?: number;
+    menu_item?: {
+      id?: number;
+      name?: string | null;
+      category?: string | null;
+      sort_order?: number | null;
+    } | null;
+  }
+>(items: T[]): T[] {
+  return [...items].sort((a, b) =>
+    compareMenuMeta(
+      {
+        category: a.menu_item?.category,
+        sort_order: a.menu_item?.sort_order,
+        id: a.menu_item?.id ?? a.menu_item_id,
+        name: a.menu_item?.name,
+      },
+      {
+        category: b.menu_item?.category,
+        sort_order: b.menu_item?.sort_order,
+        id: b.menu_item?.id ?? b.menu_item_id,
+        name: b.menu_item?.name,
+      }
+    )
+  );
+}
+
+export function sortCartEntriesByMenu<
+  T extends {
+    item: { id: number; name: string; category?: string | null; sort_order?: number | null };
+  }
+>(entries: T[]): T[] {
+  return [...entries].sort((a, b) => compareMenuMeta(a.item, b.item));
+}

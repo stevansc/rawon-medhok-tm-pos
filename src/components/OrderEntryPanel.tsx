@@ -17,6 +17,7 @@ import {
   formatRupiah,
   getChannelLabel,
   getChannelPrice,
+  sortCartEntriesByMenu,
 } from "../utils/format";
 import {
   getCartStockIssues,
@@ -664,7 +665,7 @@ export default function OrderEntryPanel({
                 </div>
               )}
 
-              {cart.map((entry) => {
+              {sortCartEntriesByMenu(cart).map((entry) => {
                 const unitPrice = getChannelPrice(entry.item, effectiveOrderType);
                 const spec = buildSpecialNotes(entry.selectedAddons, entry.notes);
                 const issue = cartStockIssues.get(entry.id);

@@ -13,6 +13,7 @@ import {
   getOrderFinalTotal,
   getPaymentLabel,
   getStatusLabel,
+  sortOrderItemsByMenu,
 } from "../../../utils/format";
 import VoidRefundModal from "../../../components/VoidRefundModal";
 import { useToast } from "../../../components/ToastProvider";
@@ -186,7 +187,7 @@ export default function TransactionsTab({
 
                   {expanded && (
                     <div className="px-3.5 pb-3.5 pt-2 border-t border-stone-100 bg-stone-50 space-y-2">
-                      {o.items.map((it) => {
+                      {sortOrderItemsByMenu(o.items || []).map((it) => {
                         const isVoided = ["voided", "declined"].includes(it.status || "");
                         const rem = Math.max(0, it.quantity - (it.refunded_qty || 0));
                         return (

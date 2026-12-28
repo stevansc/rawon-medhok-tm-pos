@@ -20,6 +20,7 @@ import {
   buildSpecialNotes,
   formatBranchName,
   formatRupiah,
+  sortCartEntriesByMenu,
 } from "../../utils/format";
 import {
   extractErrorMessage,
@@ -937,7 +938,7 @@ export default function CustomerPage({ branchParam, tableParam }: CustomerPagePr
                 </div>
               )}
 
-              {cart.map((entry) => {
+              {sortCartEntriesByMenu(cart).map((entry) => {
                 const spec = buildSpecialNotes(entry.selectedAddons, entry.notes);
                 const issue = cartStockIssues.get(entry.id);
                 const maxAddMore = getMaxAdditionalQty(entry.item, publicMenuItems, cart);

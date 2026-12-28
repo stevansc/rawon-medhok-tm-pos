@@ -24,6 +24,7 @@ import {
   getChannelLabel,
   getStatusLabel,
   getTimeElapsedID,
+  sortOrderItemsByMenu,
 } from "../../utils/format";
 import { printKitchenTicket } from "../../services/printer";
 import LoginScreen from "../../components/LoginScreen";
@@ -424,7 +425,7 @@ export default function EmployeePage({ branchParam }: EmployeePageProps) {
                         </div>
 
                         <div className="p-3.5 space-y-2 flex-1">
-                          {order.items.map((it) => {
+                          {sortOrderItemsByMenu(order.items || []).map((it) => {
                             const isVoided = ["voided", "declined"].includes(it.status || "");
                             const isChecked = Boolean(checkedItemIds[it.id]);
                             return (
