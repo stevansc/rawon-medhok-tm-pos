@@ -23,6 +23,8 @@ import {
   formatRupiah,
   getTodayWIBIsoDate,
 } from "../../../utils/format";
+import { extractErrorMessage } from "../../../utils/stock";
+import { useModalBackButton } from "../../../hooks/useModalBackButton";
 import { useToast } from "../../../components/ToastProvider";
 
 export const EXPENSE_CATEGORY_META: Record<
@@ -165,6 +167,9 @@ export default function ExpensesTab({
     sort_order: string;
   } | null>(null);
 
+  useModalBackButton(Boolean(expenseModal), () => setExpenseModal(null));
+  useModalBackButton(Boolean(presetModal), () => setPresetModal(null));
+
   const loadExpenses = useCallback(async () => {
     setLoading(true);
     let q = supabase
@@ -178,7 +183,7 @@ export default function ExpensesTab({
       q = q.eq("branch_name", branchFilter);
     }
     const { data, error } = await q;
-    if (error) showToast(error.message, "error");
+    if (error) showToast(extractErrorMessage(error, "Gagal memuat catatan biaya"), "error");
     else setExpenses((data || []) as ExpenseRecord[]);
     setLoading(false);
   }, [branchFilter, startDate, endDate, showToast]);
@@ -189,7 +194,7 @@ export default function ExpensesTab({
       .select("*")
       .order("sort_order", { ascending: true })
       .order("name", { ascending: true });
-    if (error) showToast(error.message, "error");
+    if (error) showToast(extractErrorMessage(error, "Gagal memuat preset biaya"), "error");
     else if (data) {
       setPresets(data as ExpensePreset[]);
       setAdminCache("expense_presets", data);
@@ -309,7 +314,12 @@ export default function ExpensesTab({
       showToast("Nama biaya / item wajib diisi", "warning");
       return;
     }
-    if (Number.isNaN(amt) || amt <= 0) {
+    if (expenseModal.category === "bahan_baku") {
+      if (Number.isNaN(amt) || amt === 0) {
+        showToast("Masukkan nominal yang valid (tidak boleh 0)", "warning");
+        return;
+      }
+    } else if (Number.isNaN(amt) || amt <= 0) {
       showToast("Masukkan nominal biaya yang lebih dari 0", "warning");
       return;
     }
@@ -359,10 +369,7 @@ export default function ExpensesTab({
       loadExpenses();
       onRefreshAnalytics();
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : "Gagal menyimpan biaya",
-        "error"
-      );
+      showToast(extractErrorMessage(err, "Gagal menyimpan biaya"), "error");
     } finally {
       setSaving(false);
     }
@@ -381,7 +388,7 @@ export default function ExpensesTab({
     }
     const { error } = await supabase.from("expenses").delete().eq("id", rec.id);
     if (error) {
-      showToast(error.message, "error");
+      showToast(extractErrorMessage(error, "Gagal menghapus biaya"), "error");
       return;
     }
     showToast("Catatan biaya dihapus", "success");
@@ -425,10 +432,7 @@ export default function ExpensesTab({
       setPresetModal(null);
       loadPresets();
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : "Gagal menyimpan preset",
-        "error"
-      );
+      showToast(extractErrorMessage(err, "Gagal menyimpan preset"), "error");
     } finally {
       setSaving(false);
     }
@@ -441,7 +445,7 @@ export default function ExpensesTab({
       .delete()
       .eq("id", p.id);
     if (error) {
-      showToast(error.message, "error");
+      showToast(extractErrorMessage(error, "Gagal menghapus preset"), "error");
       return;
     }
     showToast("Preset dihapus", "success");
@@ -620,6 +624,7 @@ export default function ExpensesTab({
               <div className="divide-y divide-stone-100">
                 {filteredExpenses.map((rec) => {
                   const meta = EXPENSE_CATEGORY_META[rec.category];
+                  const isReduction = Number(rec.amount || 0) < 0;
                   return (
                     <div
                       key={rec.id}
@@ -635,6 +640,11 @@ export default function ExpensesTab({
                           >
                             {meta.shortLabel}
                           </span>
+                          {isReduction && (
+                            <span className="px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-[10px] font-bold text-sky-700">
+                              Koreksi (-)
+                            </span>
+                          )}
                           {rec.stock_adjustment_id && (
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700">
                               <Package className="w-2.5 h-2.5" />
@@ -653,7 +663,10 @@ export default function ExpensesTab({
                             <>
                               <span>•</span>
                               <span>
-                                +{Number(rec.quantity)} {rec.unit}
+                                {Number(rec.quantity) > 0
+                                  ? `+${Number(rec.quantity)}`
+                                  : Number(rec.quantity)}{" "}
+                                {rec.unit}
                                 {rec.unit_cost
                                   ? ` (@${formatRupiah(rec.unit_cost)})`
                                   : ""}
@@ -676,7 +689,11 @@ export default function ExpensesTab({
 
                       <div className="flex items-center gap-2 shrink-0">
                         <div className="text-right">
-                          <div className="font-black text-sm text-stone-900">
+                          <div
+                            className={`font-black text-sm ${
+                              isReduction ? "text-emerald-700" : "text-stone-900"
+                            }`}
+                          >
                             {formatRupiah(rec.amount)}
                           </div>
                         </div>
@@ -979,7 +996,7 @@ export default function ExpensesTab({
               </label>
               <input
                 type="number"
-                min={0}
+                min={expenseModal.category === "bahan_baku" ? undefined : 0}
                 step={100}
                 value={expenseModal.amount}
                 onChange={(e) =>
@@ -991,6 +1008,12 @@ export default function ExpensesTab({
                 placeholder="0"
                 className="w-full mt-1 rounded-xl border-2 border-stone-300 px-4 py-3 text-xl font-black outline-none focus:border-orange-500"
               />
+              {expenseModal.category === "bahan_baku" &&
+                Number(expenseModal.amount) < 0 && (
+                  <p className="text-[11px] text-emerald-700 font-semibold mt-1">
+                    Nilai negatif mengurangi total Belanja Bahan Baku pada tanggal tersebut.
+                  </p>
+                )}
               {showSaveDefaultCheckbox && (
                 <label className="flex items-center gap-2 mt-2 text-xs text-indigo-700 font-semibold cursor-pointer">
                   <input

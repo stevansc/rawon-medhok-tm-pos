@@ -13,6 +13,8 @@ import { supabase } from "../../../lib/supabase";
 import { getAdminCache, setAdminCache } from "../../../lib/adminCache";
 import { Branch, Ingredient, StockAdjustment } from "../../../types/pos";
 import { formatBranchName, formatDateTimeWIB, formatRupiah, getTodayWIBIsoDate } from "../../../utils/format";
+import { extractErrorMessage } from "../../../utils/stock";
+import { useModalBackButton } from "../../../hooks/useModalBackButton";
 import { useToast } from "../../../components/ToastProvider";
 
 interface InventoryTabProps {
@@ -50,14 +52,22 @@ export default function InventoryTab({
   const [opnameExpenseDate, setOpnameExpenseDate] = useState(() => getTodayWIBIsoDate(0));
   const [opnameRecordExpense, setOpnameRecordExpense] = useState(true);
 
-  // Restock (+qty + editable cost) modal
-  const [restockItem, setRestockItem] = useState<Ingredient | null>(null);
-  const [restockQty, setRestockQty] = useState("1");
-  const [restockTotalCost, setRestockTotalCost] = useState("0");
-  const [restockCostManual, setRestockCostManual] = useState(false);
-  const [restockDate, setRestockDate] = useState(() => getTodayWIBIsoDate(0));
-  const [restockNote, setRestockNote] = useState("");
-  const [restockRecordExpense, setRestockRecordExpense] = useState(true);
+  // Unified Stock & Cost Adjustment (+add / -reduce) modal
+  const [adjustModal, setAdjustModal] = useState<{
+    ing: Ingredient;
+    mode: "add" | "reduce";
+  } | null>(null);
+  const [adjustQty, setAdjustQty] = useState("1");
+  const [adjustReason, setAdjustReason] = useState("restock");
+  const [adjustTotalCost, setAdjustTotalCost] = useState("0");
+  const [adjustCostManual, setAdjustCostManual] = useState(false);
+  const [adjustDate, setAdjustDate] = useState(() => getTodayWIBIsoDate(0));
+  const [adjustNote, setAdjustNote] = useState("");
+  const [adjustRecordExpense, setAdjustRecordExpense] = useState(true);
+
+  useModalBackButton(Boolean(adjustModal), () => setAdjustModal(null));
+  useModalBackButton(Boolean(opnameItem), () => setOpnameItem(null));
+  useModalBackButton(Boolean(editModal), () => setEditModal(null));
 
   const loadIngredients = useCallback(async () => {
     const cached = getAdminCache<Ingredient[]>(`ingredients:${branchFilter}`);
@@ -73,7 +83,7 @@ export default function InventoryTab({
       q = q.eq("branch_name", branchFilter);
     }
     const { data, error } = await q;
-    if (error) showToast(error.message, "error");
+    if (error) showToast(extractErrorMessage(error, "Gagal memuat stok bahan"), "error");
     if (data) {
       setIngredients(data as Ingredient[]);
       setAdminCache(`ingredients:${branchFilter}`, data);
@@ -116,67 +126,74 @@ export default function InventoryTab({
     });
   }, [ingredients, search, onlyLow]);
 
-  const openRestockModal = (ing: Ingredient, presetQty: number) => {
-    const defCost = Number(ing.default_unit_cost || 0);
-    setRestockItem(ing);
-    setRestockQty(String(presetQty));
-    setRestockTotalCost(String(Math.round(presetQty * defCost)));
-    setRestockCostManual(false);
-    setRestockDate(getTodayWIBIsoDate(0));
-    setRestockNote("");
-    setRestockRecordExpense(true);
-  };
-
-  const handleSaveRestock = async () => {
-    if (!restockItem) return;
-    const qty = parseFloat(restockQty);
-    if (Number.isNaN(qty) || qty <= 0) {
-      showToast("Masukkan jumlah tambah stok yang valid (> 0)", "warning");
+  const openAdjustModal = (ing: Ingredient, mode: "add" | "reduce", presetQty: number) => {
+    const currentStock = Number(ing.stock_qty || 0);
+    if (mode === "reduce" && currentStock <= 0) {
+      showToast("Stok saat ini 0, tidak dapat dikurangi", "warning");
       return;
     }
-    const cost = Math.max(0, Number(restockTotalCost || 0));
+    const effectiveQty = mode === "reduce" ? Math.min(presetQty, currentStock) : presetQty;
+    const defCost = Number(ing.default_unit_cost || 0);
+    setAdjustModal({ ing, mode });
+    setAdjustQty(String(effectiveQty));
+    setAdjustReason(mode === "add" ? "restock" : "koreksi");
+    setAdjustTotalCost(String(Math.round(effectiveQty * defCost)));
+    setAdjustCostManual(false);
+    setAdjustDate(getTodayWIBIsoDate(0));
+    setAdjustNote("");
+    setAdjustRecordExpense(true);
+  };
+
+  const handleSaveAdjust = async () => {
+    if (!adjustModal) return;
+    const { ing, mode } = adjustModal;
+    const qty = parseFloat(adjustQty);
+    if (Number.isNaN(qty) || qty <= 0) {
+      showToast(
+        mode === "add"
+          ? "Masukkan jumlah tambah stok yang valid (> 0)"
+          : "Masukkan jumlah pengurangan stok yang valid (> 0)",
+        "warning"
+      );
+      return;
+    }
+    const currentStock = Number(ing.stock_qty || 0);
+    if (mode === "reduce" && qty > currentStock) {
+      showToast(
+        `Jumlah pengurangan melebihi stok saat ini (${currentStock} ${ing.unit})`,
+        "warning"
+      );
+      return;
+    }
+    const cost = Math.max(0, Number(adjustTotalCost || 0));
     setSaving(true);
     const { error } = await supabase.rpc("adjust_ingredient_stock", {
-      p_ingredient_id: restockItem.id,
-      p_delta_qty: qty,
-      p_reason: "restock",
-      p_note: restockNote.trim() || null,
-      p_total_cost: restockRecordExpense ? cost : 0,
-      p_expense_date: restockDate,
-      p_record_expense: restockRecordExpense && cost > 0,
+      p_ingredient_id: ing.id,
+      p_delta_qty: mode === "add" ? qty : -qty,
+      p_reason: adjustReason,
+      p_note: adjustNote.trim() || null,
+      p_total_cost: adjustRecordExpense ? cost : 0,
+      p_expense_date: adjustDate,
+      p_record_expense: adjustRecordExpense && cost > 0,
     });
     setSaving(false);
     if (error) {
-      showToast(error.message, "error");
+      showToast(extractErrorMessage(error, "Gagal menyimpan perubahan stok"), "error");
       return;
     }
+    const hasCost = adjustRecordExpense && cost > 0;
     const msg =
-      restockRecordExpense && cost > 0
-        ? `Stok ${restockItem.name} +${qty} ${restockItem.unit} • Belanja ${formatRupiah(cost)} dicatat`
-        : `Stok ${restockItem.name} +${qty} ${restockItem.unit}`;
+      mode === "add"
+        ? hasCost
+          ? `Stok ${ing.name} +${qty} ${ing.unit} • Belanja ${formatRupiah(cost)} dicatat`
+          : `Stok ${ing.name} +${qty} ${ing.unit}`
+        : hasCost
+        ? `Stok ${ing.name} -${qty} ${ing.unit} • Biaya dikurangi ${formatRupiah(-cost)}`
+        : `Stok ${ing.name} -${qty} ${ing.unit}`;
     showToast(msg, "success");
-    setRestockItem(null);
+    setAdjustModal(null);
     loadIngredients();
     if (view === "history") loadHistory();
-    onRefreshAnalytics();
-  };
-
-  const handleQuickDeduct = async (ing: Ingredient, delta: number) => {
-    const { error } = await supabase.rpc("adjust_ingredient_stock", {
-      p_ingredient_id: ing.id,
-      p_delta_qty: delta,
-      p_reason: "koreksi",
-      p_note: `Penyesuaian cepat ${delta}`,
-    });
-    if (error) {
-      showToast(error.message, "error");
-      return;
-    }
-    setIngredients((prev) =>
-      prev.map((x) =>
-        x.id === ing.id ? { ...x, stock_qty: Math.max(0, Number(x.stock_qty || 0) + delta) } : x
-      )
-    );
     onRefreshAnalytics();
   };
 
@@ -189,7 +206,7 @@ export default function InventoryTab({
     }
     const delta = val - Number(opnameItem.stock_qty || 0);
     const shouldLogCost =
-      opnameReason === "restock" && delta > 0 && opnameRecordExpense;
+      ((opnameReason === "restock" && delta > 0) || delta < 0) && opnameRecordExpense;
     const cost = shouldLogCost ? Math.max(0, Number(opnameTotalCost || 0)) : 0;
 
     setSaving(true);
@@ -204,17 +221,19 @@ export default function InventoryTab({
     });
     setSaving(false);
     if (error) {
-      showToast(error.message, "error");
+      showToast(extractErrorMessage(error, "Gagal memperbarui stok opname"), "error");
       return;
     }
-    showToast(
+    const msg =
       shouldLogCost && cost > 0
-        ? `Stok ${opnameItem.name} → ${val} ${opnameItem.unit} • Belanja ${formatRupiah(cost)} dicatat`
-        : `Stok ${opnameItem.name} diperbarui ke ${val} ${opnameItem.unit}`,
-      "success"
-    );
+        ? delta > 0
+          ? `Stok ${opnameItem.name} → ${val} ${opnameItem.unit} • Belanja ${formatRupiah(cost)} dicatat`
+          : `Stok ${opnameItem.name} → ${val} ${opnameItem.unit} • Biaya dikurangi ${formatRupiah(-cost)}`
+        : `Stok ${opnameItem.name} diperbarui ke ${val} ${opnameItem.unit}`;
+    showToast(msg, "success");
     setOpnameItem(null);
     loadIngredients();
+    if (view === "history") loadHistory();
     onRefreshAnalytics();
   };
 
@@ -248,7 +267,7 @@ export default function InventoryTab({
       loadIngredients();
       onRefreshAnalytics();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Gagal menyimpan bahan", "error");
+      showToast(extractErrorMessage(err, "Gagal menyimpan bahan"), "error");
     } finally {
       setSaving(false);
     }
@@ -258,7 +277,7 @@ export default function InventoryTab({
     if (!confirm(`Hapus bahan "${ing.name}" dari ${formatBranchName(ing.branch_name)}?`)) return;
     const { error } = await supabase.from("ingredients").delete().eq("id", ing.id);
     if (error) {
-      showToast(error.message, "error");
+      showToast(extractErrorMessage(error, "Gagal menghapus bahan"), "error");
       return;
     }
     showToast("Bahan dihapus", "success");
@@ -436,7 +455,7 @@ export default function InventoryTab({
                       {[-5, -1].map((d) => (
                         <button
                           key={d}
-                          onClick={() => handleQuickDeduct(ing, d)}
+                          onClick={() => openAdjustModal(ing, "reduce", Math.abs(d))}
                           className="py-1.5 rounded-lg text-xs font-black border active:scale-95 transition bg-white border-stone-200 text-red-600 hover:bg-red-50"
                         >
                           {d}
@@ -445,7 +464,7 @@ export default function InventoryTab({
                       {[1, 5, 10].map((d) => (
                         <button
                           key={d}
-                          onClick={() => openRestockModal(ing, d)}
+                          onClick={() => openAdjustModal(ing, "add", d)}
                           className="py-1.5 rounded-lg text-xs font-black border active:scale-95 transition bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100"
                         >
                           +{d}
@@ -453,7 +472,7 @@ export default function InventoryTab({
                       ))}
                     </div>
                     <button
-                      onClick={() => openRestockModal(ing, 1)}
+                      onClick={() => openAdjustModal(ing, "add", 1)}
                       className="w-full py-1.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white text-[11px] font-bold active:scale-[0.98] transition"
                     >
                       + Belanja / Restock
@@ -498,6 +517,11 @@ export default function InventoryTab({
                         Belanja {formatRupiah(h.total_cost)}
                       </span>
                     )}
+                    {Number(h.total_cost || 0) < 0 && (
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-bold text-[10px]">
+                        Koreksi {formatRupiah(h.total_cost)}
+                      </span>
+                    )}
                   </div>
                 </div>
               ))}
@@ -506,26 +530,36 @@ export default function InventoryTab({
         </div>
       )}
 
-      {/* Restock (+Qty & Editable Cost) Modal */}
-      {restockItem && (() => {
-        const qtyNum = parseFloat(restockQty);
+      {/* Unified Stock & Cost Adjustment (+add / -reduce) Modal */}
+      {adjustModal && (() => {
+        const { ing, mode } = adjustModal;
+        const isAdd = mode === "add";
+        const qtyNum = parseFloat(adjustQty);
         const validQty = !Number.isNaN(qtyNum) && qtyNum > 0 ? qtyNum : 0;
-        const defCost = Number(restockItem.default_unit_cost || 0);
+        const defCost = Number(ing.default_unit_cost || 0);
         const autoTotal = Math.round(validQty * defCost);
-        const costNum = Math.max(0, Number(restockTotalCost || 0));
+        const costNum = Math.max(0, Number(adjustTotalCost || 0));
         const unitEff = validQty > 0 && costNum > 0 ? Math.round(costNum / validQty) : 0;
 
         return (
           <div className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
-            <div className="bg-white w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl p-5 space-y-3.5 pb-safe">
+            <div className="bg-white w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl p-5 space-y-3.5 pb-safe max-h-[92vh] overflow-y-auto">
               <div className="flex items-center justify-between">
                 <div>
-                  <h3 className="font-black text-base">Belanja: {restockItem.name}</h3>
+                  <h3 className="font-black text-base">
+                    {isAdd ? `Belanja: ${ing.name}` : `Kurangi Stok: ${ing.name}`}
+                  </h3>
                   <p className="text-[11px] text-stone-500">
-                    {formatBranchName(restockItem.branch_name)} • Stok sekarang: <strong>{restockItem.stock_qty} {restockItem.unit}</strong>
+                    {formatBranchName(ing.branch_name)} • Stok sekarang:{" "}
+                    <strong>
+                      {ing.stock_qty} {ing.unit}
+                    </strong>
                   </p>
                 </div>
-                <button onClick={() => setRestockItem(null)} className="p-1 rounded-lg hover:bg-stone-100">
+                <button
+                  onClick={() => setAdjustModal(null)}
+                  className="p-1 rounded-lg hover:bg-stone-100"
+                >
                   <X className="w-5 h-5" />
                 </button>
               </div>
@@ -533,61 +567,111 @@ export default function InventoryTab({
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label className="text-xs font-bold text-stone-500 uppercase">
-                    Tambah Stok ({restockItem.unit})
+                    {isAdd ? `Tambah Stok (${ing.unit})` : `Kurangi Stok (${ing.unit})`}
                   </label>
                   <input
                     type="number"
                     step="any"
                     min={0}
-                    value={restockQty}
+                    max={isAdd ? undefined : Number(ing.stock_qty || 0)}
+                    value={adjustQty}
                     onChange={(e) => {
                       const val = e.target.value;
-                      setRestockQty(val);
-                      if (!restockCostManual) {
+                      setAdjustQty(val);
+                      if (!adjustCostManual) {
                         const q = parseFloat(val);
-                        setRestockTotalCost(
+                        setAdjustTotalCost(
                           !Number.isNaN(q) && q > 0 ? String(Math.round(q * defCost)) : "0"
                         );
                       }
                     }}
-                    className="w-full mt-1 rounded-xl border-2 border-emerald-400 px-3 py-2.5 text-lg font-black outline-none focus:border-emerald-600"
+                    className={`w-full mt-1 rounded-xl border-2 px-3 py-2.5 text-lg font-black outline-none ${
+                      isAdd
+                        ? "border-emerald-400 focus:border-emerald-600"
+                        : "border-red-400 focus:border-red-600"
+                    }`}
                   />
                 </div>
                 <div>
                   <label className="text-xs font-bold text-stone-500 uppercase">
-                    Tanggal Belanja
+                    {isAdd ? "Tanggal Belanja" : "Tanggal Koreksi"}
                   </label>
                   <input
                     type="date"
-                    value={restockDate}
-                    onChange={(e) => setRestockDate(e.target.value)}
+                    value={adjustDate}
+                    onChange={(e) => setAdjustDate(e.target.value)}
                     className="w-full mt-1 rounded-xl border border-stone-300 px-2.5 py-2.5 text-xs font-semibold"
                   />
                 </div>
               </div>
 
+              {!isAdd && (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdjustReason("koreksi");
+                      setAdjustRecordExpense(true);
+                    }}
+                    className={`py-2 px-2.5 rounded-xl text-[11px] font-bold border transition ${
+                      adjustReason === "koreksi"
+                        ? "bg-stone-900 text-white border-stone-900"
+                        : "bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100"
+                    }`}
+                  >
+                    Koreksi / Retur Belanja
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdjustReason("terbuang");
+                      setAdjustRecordExpense(false);
+                    }}
+                    className={`py-2 px-2.5 rounded-xl text-[11px] font-bold border transition ${
+                      adjustReason === "terbuang"
+                        ? "bg-red-600 text-white border-red-600"
+                        : "bg-stone-50 text-stone-600 border-stone-200 hover:bg-red-50"
+                    }`}
+                  >
+                    Rusak / Terbuang
+                  </button>
+                </div>
+              )}
+
               <label className="flex items-center gap-2 text-xs font-bold text-stone-700 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={restockRecordExpense}
-                  onChange={(e) => setRestockRecordExpense(e.target.checked)}
+                  checked={adjustRecordExpense}
+                  onChange={(e) => setAdjustRecordExpense(e.target.checked)}
                   className="rounded border-stone-300 text-orange-600"
                 />
-                Catat sebagai Pengeluaran Belanja Bahan Baku
+                {isAdd
+                  ? "Catat sebagai Pengeluaran Belanja Bahan Baku"
+                  : "Kurangi Pengeluaran Belanja Bahan Baku (-Rp)"}
               </label>
 
-              {restockRecordExpense && (
-                <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-3 space-y-2">
+              {adjustRecordExpense && (
+                <div
+                  className={`border rounded-2xl p-3 space-y-2 ${
+                    isAdd
+                      ? "bg-amber-50/70 border-amber-200"
+                      : "bg-emerald-50/70 border-emerald-200"
+                  }`}
+                >
                   <div className="flex items-center justify-between gap-2">
-                    <label className="text-[11px] font-bold text-amber-900 uppercase">
-                      Total Biaya Belanja (Rp)
+                    <label
+                      className={`text-[11px] font-bold uppercase ${
+                        isAdd ? "text-amber-900" : "text-emerald-900"
+                      }`}
+                    >
+                      {isAdd ? "Total Biaya Belanja (Rp)" : "Pengurangan Biaya (-Rp)"}
                     </label>
-                    {defCost > 0 && restockCostManual && (
+                    {defCost > 0 && adjustCostManual && (
                       <button
                         type="button"
                         onClick={() => {
-                          setRestockCostManual(false);
-                          setRestockTotalCost(String(autoTotal));
+                          setAdjustCostManual(false);
+                          setAdjustTotalCost(String(autoTotal));
                         }}
                         className="text-[10px] font-bold text-orange-700 underline"
                       >
@@ -599,41 +683,75 @@ export default function InventoryTab({
                     type="number"
                     min={0}
                     step={100}
-                    value={restockTotalCost}
+                    value={adjustTotalCost}
                     onChange={(e) => {
-                      setRestockCostManual(true);
-                      setRestockTotalCost(e.target.value);
+                      setAdjustCostManual(true);
+                      setAdjustTotalCost(e.target.value);
                     }}
-                    className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2.5 text-lg font-black text-stone-900 outline-none focus:border-orange-500"
+                    className={`w-full rounded-xl border bg-white px-3 py-2.5 text-lg font-black text-stone-900 outline-none focus:border-orange-500 ${
+                      isAdd ? "border-amber-300" : "border-emerald-300"
+                    }`}
                   />
-                  <div className="flex justify-between text-[10px] text-amber-800">
+                  <div
+                    className={`flex justify-between text-[10px] ${
+                      isAdd ? "text-amber-800" : "text-emerald-800"
+                    }`}
+                  >
                     <span>
-                      {defCost > 0 ? `Default: ${formatRupiah(defCost)}/${restockItem.unit}` : "Default belum diatur"}
+                      {defCost > 0
+                        ? `Default: ${formatRupiah(defCost)}/${ing.unit}`
+                        : "Default belum diatur"}
                     </span>
                     {unitEff > 0 && (
-                      <span className="font-bold">≈ {formatRupiah(unitEff)}/{restockItem.unit}</span>
+                      <span className="font-bold">
+                        ≈ {formatRupiah(unitEff)}/{ing.unit}
+                      </span>
                     )}
                   </div>
                   <p className="text-[10px] text-stone-600 leading-snug">
-                    Ubah manual jika harga pasar hari ini berbeda (misal Sambal / Daging). Biaya ini masuk ke <strong>Arus Kas Riil</strong> tanpa dobel dengan HPP.
+                    {isAdd ? (
+                      <>
+                        Ubah manual jika harga pasar hari ini berbeda (misal Sambal / Daging). Biaya ini masuk ke <strong>Arus Kas Riil</strong> tanpa dobel dengan HPP.
+                      </>
+                    ) : (
+                      <>
+                        Mengurangi pengeluaran belanja bahan baku pada tanggal tersebut sebesar{" "}
+                        <strong>{costNum > 0 ? formatRupiah(-costNum) : "-Rp 0"}</strong>{" "}
+                        (mengoreksi <strong>Arus Kas Riil</strong>).
+                      </>
+                    )}
                   </p>
                 </div>
               )}
 
               <input
                 type="text"
-                value={restockNote}
-                onChange={(e) => setRestockNote(e.target.value)}
-                placeholder="Catatan / nama pasar / supplier (opsional)"
+                value={adjustNote}
+                onChange={(e) => setAdjustNote(e.target.value)}
+                placeholder={
+                  isAdd
+                    ? "Catatan / nama pasar / supplier (opsional)"
+                    : "Catatan / alasan pengurangan (opsional)"
+                }
                 className="w-full rounded-xl border border-stone-300 px-3 py-2 text-sm outline-none focus:border-orange-500"
               />
 
               <button
                 disabled={saving}
-                onClick={handleSaveRestock}
-                className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-sm"
+                onClick={handleSaveAdjust}
+                className={`w-full py-3 text-white rounded-xl font-bold text-sm ${
+                  isAdd
+                    ? "bg-emerald-600 hover:bg-emerald-700"
+                    : "bg-red-600 hover:bg-red-700"
+                }`}
               >
-                {saving ? "Menyimpan..." : "Simpan Belanja & Tambah Stok"}
+                {saving
+                  ? "Menyimpan..."
+                  : isAdd
+                  ? "Simpan Belanja & Tambah Stok"
+                  : adjustRecordExpense && costNum > 0
+                  ? "Simpan Pengurangan Stok & Biaya"
+                  : "Simpan Pengurangan Stok"}
               </button>
             </div>
           </div>
@@ -645,7 +763,10 @@ export default function InventoryTab({
         const parsedQty = parseFloat(opnameQty);
         const opDelta = !Number.isNaN(parsedQty) ? parsedQty - Number(opnameItem.stock_qty || 0) : 0;
         const defCost = Number(opnameItem.default_unit_cost || 0);
-        const showCostBlock = opnameReason === "restock" && opDelta > 0;
+        const isOpAdd = opnameReason === "restock" && opDelta > 0;
+        const isOpReduce = opDelta < 0;
+        const showCostBlock = isOpAdd || isOpReduce;
+        const autoOpCost = Math.round(Math.abs(opDelta) * defCost);
         return (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center">
           <div className="bg-white w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl p-5 space-y-3.5 pb-safe max-h-[92vh] overflow-y-auto">
@@ -667,10 +788,16 @@ export default function InventoryTab({
                 onChange={(e) => {
                   const val = e.target.value;
                   setOpnameQty(val);
-                  if (!opnameCostManual && opnameReason === "restock") {
+                  if (!opnameCostManual) {
                     const n = parseFloat(val);
                     const d = !Number.isNaN(n) ? n - Number(opnameItem.stock_qty || 0) : 0;
-                    setOpnameTotalCost(d > 0 ? String(Math.round(d * defCost)) : "0");
+                    if (d > 0 && opnameReason === "restock") {
+                      setOpnameTotalCost(String(Math.round(d * defCost)));
+                    } else if (d < 0) {
+                      setOpnameTotalCost(String(Math.round(Math.abs(d) * defCost)));
+                    } else {
+                      setOpnameTotalCost("0");
+                    }
                   }
                 }}
                 className="w-full mt-1 rounded-xl border-2 border-stone-300 px-4 py-3 text-xl font-black outline-none focus:border-orange-500"
@@ -683,8 +810,15 @@ export default function InventoryTab({
                 onChange={(e) => {
                   const next = e.target.value;
                   setOpnameReason(next);
-                  if (next === "restock" && opDelta > 0 && !opnameCostManual) {
-                    setOpnameTotalCost(String(Math.round(opDelta * defCost)));
+                  if (next === "terbuang") {
+                    setOpnameRecordExpense(false);
+                  } else if (next === "koreksi" || next === "restock") {
+                    setOpnameRecordExpense(true);
+                    if (!opnameCostManual) {
+                      if (opDelta < 0 || (next === "restock" && opDelta > 0)) {
+                        setOpnameTotalCost(String(Math.round(Math.abs(opDelta) * defCost)));
+                      }
+                    }
                   }
                 }}
                 className="w-full mt-1 rounded-xl border border-stone-300 px-3 py-2.5 text-sm font-semibold bg-stone-50"
@@ -696,7 +830,13 @@ export default function InventoryTab({
               </select>
             </div>
             {showCostBlock && (
-              <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-3 space-y-2">
+              <div
+                className={`border rounded-2xl p-3 space-y-2 ${
+                  isOpReduce
+                    ? "bg-emerald-50/70 border-emerald-200"
+                    : "bg-amber-50/70 border-amber-200"
+                }`}
+              >
                 <label className="flex items-center gap-2 text-xs font-bold text-stone-700 cursor-pointer">
                   <input
                     type="checkbox"
@@ -704,13 +844,35 @@ export default function InventoryTab({
                     onChange={(e) => setOpnameRecordExpense(e.target.checked)}
                     className="rounded border-stone-300 text-orange-600"
                   />
-                  Catat biaya belanja (+{opDelta} {opnameItem.unit})
+                  {isOpReduce
+                    ? `Kurangi biaya belanja (-${Math.abs(opDelta)} ${opnameItem.unit})`
+                    : `Catat biaya belanja (+${opDelta} ${opnameItem.unit})`}
                 </label>
                 {opnameRecordExpense && (
                   <>
                     <div className="grid grid-cols-2 gap-2">
                       <div>
-                        <label className="text-[10px] font-bold text-amber-900 uppercase">Total Rp</label>
+                        <div className="flex items-center justify-between gap-1">
+                          <label
+                            className={`text-[10px] font-bold uppercase ${
+                              isOpReduce ? "text-emerald-900" : "text-amber-900"
+                            }`}
+                          >
+                            {isOpReduce ? "Pengurangan (Rp)" : "Total Rp"}
+                          </label>
+                          {defCost > 0 && opnameCostManual && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpnameCostManual(false);
+                                setOpnameTotalCost(String(autoOpCost));
+                              }}
+                              className="text-[9px] font-bold text-orange-700 underline"
+                            >
+                              Auto
+                            </button>
+                          )}
+                        </div>
                         <input
                           type="number"
                           min={0}
@@ -720,19 +882,35 @@ export default function InventoryTab({
                             setOpnameCostManual(true);
                             setOpnameTotalCost(e.target.value);
                           }}
-                          className="w-full mt-0.5 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 text-sm font-black"
+                          className={`w-full mt-0.5 rounded-lg border bg-white px-2.5 py-1.5 text-sm font-black ${
+                            isOpReduce ? "border-emerald-300" : "border-amber-300"
+                          }`}
                         />
                       </div>
                       <div>
-                        <label className="text-[10px] font-bold text-amber-900 uppercase">Tanggal</label>
+                        <label
+                          className={`text-[10px] font-bold uppercase ${
+                            isOpReduce ? "text-emerald-900" : "text-amber-900"
+                          }`}
+                        >
+                          Tanggal
+                        </label>
                         <input
                           type="date"
                           value={opnameExpenseDate}
                           onChange={(e) => setOpnameExpenseDate(e.target.value)}
-                          className="w-full mt-0.5 rounded-lg border border-amber-300 bg-white px-2 py-1.5 text-xs font-semibold"
+                          className={`w-full mt-0.5 rounded-lg border bg-white px-2 py-1.5 text-xs font-semibold ${
+                            isOpReduce ? "border-emerald-300" : "border-amber-300"
+                          }`}
                         />
                       </div>
                     </div>
+                    {isOpReduce && Number(opnameTotalCost || 0) > 0 && (
+                      <p className="text-[10px] text-emerald-800 leading-snug">
+                        Mengurangi biaya bahan baku sebesar{" "}
+                        <strong>{formatRupiah(-Math.abs(Number(opnameTotalCost || 0)))}</strong> pada tanggal tersebut.
+                      </p>
+                    )}
                   </>
                 )}
               </div>
